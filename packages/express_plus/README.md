@@ -1,6 +1,6 @@
 # OpenEMR Cloud Express Plus
 
-This process will install a fully-functional, secured, preconfigured OpenEMR 7.0.0 instance on an AWS Ubuntu server (and several other Amazon services), providing an embedded MySQL server and rotated, automatic backups of all OpenEMR configuration and health information.
+This process will install a fully-functional, secured, preconfigured OpenEMR 8.4.1 instance on an AWS Ubuntu server (and several other Amazon services), providing an embedded MySQL server and rotated, automatic backups of all OpenEMR configuration and health information.
 
 ## Installation
 
@@ -27,7 +27,7 @@ We offer an AWS CloudFormation template, which slightly increases the billable A
   * You will need network access, don't try to build from a private IP without NAT egress.
   * Check the process list, make sure `auto_configure.php` isn't running before you attempt to log in.
   * Some region-specific hardcoding is required, and if AWS has released a new region you might be the first to notice we're not supporting it yet. Reach out on the forums if CloudFormation can't resolve the template for your area.
-* Express Plus is based on our [master installation script](../lightsail) which contains complete notes on common administration tasks, including container interaction and installation of SSL certificates.
+* Express Plus is based on our [appliance package](../appliance), whose README contains complete notes on common administration tasks, including container interaction, user management, and direct database access.
 
 ### HIPAA Compliance
 
@@ -45,13 +45,19 @@ Full backups are made every seven days, with incrementals for the other days. Th
 
 It is recommended, in the strongest possible terms, that you familiarize yourself with the recovery process as soon as possible.
 
-1. As root, launch `/root/restore.sh`, and carefully read the warning it supplies you.
+1. As root, launch `/root/openemr-devops/packages/appliance/restore.sh`, and carefully read the warning it supplies you.
 2. Take the actions it suggests &mdash; make an image snapshot if possible &mdash; and then, once ready, run the script as instructed.
-3. Duplicity will unpack the MySQL backups it's holding, the OpenEMR configuration directory, and any patient documents that have been saved.
-4. XtraBackup will launch, applying the most recent full backup and all the daily incrementals.
-5. The MySQL container will be restarted to pick up the newly constructed data directory, and at this point your backups should be completely restored.
+3. Duplicity will retrieve and unpack the database backups it's holding, the OpenEMR configuration directory, and any patient documents that have been saved.
+4. The MariaDB recovery agent will apply the most recent full backup and all the daily incrementals.
+5. Your appliance will restart into the restored state.
 
-See the `mysql-xtrabackup` container for more information about the `xbackup.sh` and `xrecovery.sh` scripts called by the Duplicity wrappers.
+See [the MariaDB backup manager](/utilities/mariadb-backup-manager) for more information about the database recovery process.
+
+### Legacy installations (deployed before November 2025)
+
+Stacks deployed before November 2025 run MySQL 5.7 inside the retired `openemr/mysql-xtrabackup` container (compose project `lightsail` rather than `appliance`). **The recovery procedure above does not apply to those stacks, and their backups cannot be restored into the current appliance.** Their disaster recovery depends on a Docker image that can no longer be rebuilt, and arm64 deployments of that era were not backing up the database at all.
+
+If this describes your instance, see [MIGRATING-FROM-LEGACY.md](MIGRATING-FROM-LEGACY.md) &mdash; at minimum, take the logical database dump it describes, whether or not you migrate today.
 
 ### stack.py
 
