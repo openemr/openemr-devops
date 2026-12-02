@@ -67,6 +67,8 @@ expected_volumes() {
       - "${admin}/commondir:${admin}/commondir:ro"
       - "${admin}/modules:${admin}/modules:ro"
       - "${PARENT_REAL}/openemr-wt-${slug}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
+      - "${GIT_REAL}/config.worktree:${GIT_REAL}/config.worktree:ro"
+      - "${admin}/config.worktree:${admin}/config.worktree:ro"
 EOF
 }
 
@@ -171,11 +173,33 @@ EOF
     assert_line "      - \"${admin}/config.worktree:${admin}/config.worktree:ro\""
 }
 
-@test "git_ro: no config.worktree mounts or files when extensions.worktreeConfig is off" {
+@test "git_ro: config.worktree files created and mounted read-only when extensions.worktreeConfig is off" {
     oc_wt add ro-nowtcfg -b --env easy >/dev/null
-    [[ ! -e "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree created unexpectedly"
+    local admin="${GIT_REAL}/worktrees/openemr-wt-ro-nowtcfg"
+    [[ -f "${TMP_ROOT}/.git/config.worktree" && ! -s "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree not created empty"
+    [[ -f "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-nowtcfg/config.worktree" ]] || fail "worktree config.worktree not created"
 
     run openemr_volumes "$(override_for ro-nowtcfg)"
     assert_success
-    refute_output --partial "config.worktree"
+    assert_line "      - \"${GIT_REAL}/config.worktree:${GIT_REAL}/config.worktree:ro\""
+    assert_line "      - \"${admin}/config.worktree:${admin}/config.worktree:ro\""
+}
+
+@test "git_ro: warns about a config.worktree that already has content" {
+    oc_wt add ro-wtwarn -b --env easy >/dev/null
+    printf '[core]\n\thooksPath = .githooks\n' > "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtwarn/config.worktree"
+
+    run oc_wt regen ro-wtwarn
+    assert_success
+    assert_output --partial "openemr-wt-ro-wtwarn/config.worktree' is not empty"
+    grep -q hooksPath "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtwarn/config.worktree" || fail "existing content was changed"
+}
+
+@test "git_ro: refuses when a config.worktree is a symlink" {
+    : > "${TMP_PARENT}/elsewhere-cfg"
+    ln -s "${TMP_PARENT}/elsewhere-cfg" "${TMP_ROOT}/.git/config.worktree"
+
+    run oc_wt add ro-wtcfglink -b --env easy
+    assert_failure
+    assert_output --partial "config.worktree' is a symlink"
 }

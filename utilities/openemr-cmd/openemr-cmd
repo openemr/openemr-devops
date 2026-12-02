@@ -600,17 +600,19 @@ wt_write_override() {
 
     # With extensions.worktreeConfig on, git also reads config.worktree in
     # the primary .git and in each worktree admin dir. Mount both read-only
-    # (creating them empty if absent). With it off git ignores them, and the
-    # read-only config keeps it off. 'git config --file' only parses.
-    local worktree_config=""
-    if [[ "$(git config --file "${primary_git_real}/config" --bool extensions.worktreeConfig 2>/dev/null || true)" == "true" ]]; then
-        local f
-        for f in "${primary_git_real}/config.worktree" "${wt_admin_real}/config.worktree"; do
-            [[ -L "${f}" ]] && wt_die "Refusing: '${f}' is a symlink"
-            [[ -e "${f}" ]] || : > "${f}"
-        done
-        worktree_config=1
-    fi
+    # whether or not the extension is on (creating them empty if absent), so
+    # a file written from the container can't take effect if the extension
+    # is turned on later. Git ignores them while it is off. openemr-cmd only
+    # ever creates them empty, so point out any with content to check.
+    local f
+    for f in "${primary_git_real}/config.worktree" "${wt_admin_real}/config.worktree"; do
+        [[ -L "${f}" ]] && wt_die "Refusing: '${f}' is a symlink"
+        if [[ -s "${f}" ]]; then
+            echo "warning: '${f}' is not empty; check its contents (git config --file '${f}' --list)" >&2
+        elif [[ ! -e "${f}" ]]; then
+            : > "${f}"
+        fi
+    done
 
     local override_file="${dir}/${compose_subdir}/docker-compose.override.yml"
 
@@ -664,7 +666,7 @@ OVEOF
     #      hooks/, config, modules/ (when present), worktrees/ (with this
     #      worktree's own admin dir writable again, except its commondir and
     #      modules/), the worktree's .git pointer file, and both
-    #      config.worktree files when extensions.worktreeConfig is on. Docker
+    #      config.worktree files. Docker
     #      applies the more specific mount for each subpath. A running
     #      container keeps the config it started with (git replaces the file
     #      on write), so host config changes need a down --keep-volumes + up.
@@ -709,13 +711,9 @@ OVEOF
       - "${wt_admin_real}/commondir:${wt_admin_real}/commondir:ro"
       - "${wt_admin_real}/modules:${wt_admin_real}/modules:ro"
       - "${wt_root_real}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
-OVEOF
-    if [[ -n "${worktree_config}" ]]; then
-        cat >> "${override_file}" <<OVEOF
       - "${primary_git_real}/config.worktree:${primary_git_real}/config.worktree:ro"
       - "${wt_admin_real}/config.worktree:${wt_admin_real}/config.worktree:ro"
 OVEOF
-    fi
 
     # easy-redis: php.ini is mounted directly into the openemr container.
     # Append to the openemr service block emitted just above.
