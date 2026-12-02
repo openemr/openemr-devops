@@ -37,6 +37,7 @@ services:
       - "__TMP_PARENT__/primary/.git/worktrees:__TMP_PARENT__/primary/.git/worktrees:ro"
       - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light:rw"
       - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/commondir:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/commondir:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/modules:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/modules:ro"
       - "__TMP_PARENT__/openemr-wt-golden-easy-light/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 
   mysql:

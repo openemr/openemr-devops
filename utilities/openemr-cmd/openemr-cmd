@@ -592,6 +592,26 @@ wt_write_override() {
     fi
     [[ -f "${wt_admin_real}/commondir" ]] || wt_die "Missing worktree commondir: '${wt_admin_real}/commondir'"
 
+    # Submodules initialized in a linked worktree keep their git dirs under
+    # the worktree's admin dir (worktrees/<x>/modules/), not the common
+    # modules/, so that subtree is mounted read-only too.
+    [[ -L "${wt_admin_real}/modules" ]] && wt_die "Refusing: '${wt_admin_real}/modules' is a symlink"
+    mkdir -p "${wt_admin_real}/modules"
+
+    # With extensions.worktreeConfig on, git also reads config.worktree in
+    # the primary .git and in each worktree admin dir. Mount both read-only
+    # (creating them empty if absent). With it off git ignores them, and the
+    # read-only config keeps it off. 'git config --file' only parses.
+    local worktree_config=""
+    if [[ "$(git config --file "${primary_git_real}/config" --bool extensions.worktreeConfig 2>/dev/null || true)" == "true" ]]; then
+        local f
+        for f in "${primary_git_real}/config.worktree" "${wt_admin_real}/config.worktree"; do
+            [[ -L "${f}" ]] && wt_die "Refusing: '${f}' is a symlink"
+            [[ -e "${f}" ]] || : > "${f}"
+        done
+        worktree_config=1
+    fi
+
     local override_file="${dir}/${compose_subdir}/docker-compose.override.yml"
 
     # Header + core volumes (all envs)
@@ -642,9 +662,12 @@ OVEOF
     #      indexes, packed objects, and the worktree-specific state in
     #      <primary>/.git/worktrees/<slug>/. Layered on top, read-only:
     #      hooks/, config, modules/ (when present), worktrees/ (with this
-    #      worktree's own admin dir writable again, except its commondir),
-    #      and the worktree's .git pointer file. Docker applies the more
-    #      specific mount for each subpath.
+    #      worktree's own admin dir writable again, except its commondir and
+    #      modules/), the worktree's .git pointer file, and both
+    #      config.worktree files when extensions.worktreeConfig is on. Docker
+    #      applies the more specific mount for each subpath. A running
+    #      container keeps the config it started with (git replaces the file
+    #      on write), so host config changes need a down --keep-volumes + up.
     #   2. Library bind-mount absolute paths (relative paths in the base
     #      compose break when the compose file is loaded from a worktree
     #      checkout that does not match the base compose's own directory).
@@ -684,8 +707,15 @@ OVEOF
       - "${primary_git_real}/worktrees:${primary_git_real}/worktrees:ro"
       - "${wt_admin_real}:${wt_admin_real}:rw"
       - "${wt_admin_real}/commondir:${wt_admin_real}/commondir:ro"
+      - "${wt_admin_real}/modules:${wt_admin_real}/modules:ro"
       - "${wt_root_real}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 OVEOF
+    if [[ -n "${worktree_config}" ]]; then
+        cat >> "${override_file}" <<OVEOF
+      - "${primary_git_real}/config.worktree:${primary_git_real}/config.worktree:ro"
+      - "${wt_admin_real}/config.worktree:${wt_admin_real}/config.worktree:ro"
+OVEOF
+    fi
 
     # easy-redis: php.ini is mounted directly into the openemr container.
     # Append to the openemr service block emitted just above.
@@ -1500,7 +1530,7 @@ cmd_worktree() {
             echo "  set-env <branch> <env>    Switch a worktree's env (easy|easy-light|easy-redis); stack must be down first"
             echo "  exec <branch> <cmd> [args...]   Run an openemr-cmd command against the worktree's openemr container"
             echo "  list                      List all worktrees and status"
-            echo "  regen <branch>            Regenerate override/env files"
+            echo "  regen <branch>            Regenerate override/env files (apply with: down <branch> --keep-volumes, then up <branch>)"
             echo "  prune [--dry-run]         Remove state entries whose worktree dir is gone or invalid"
             echo "  wt                        Alias for worktree"
             exit 1
@@ -2127,6 +2157,7 @@ if [[ $# -eq 0 || "${FIRST_ARG}" = '--help' || "${FIRST_ARG}" = '-h' ]]; then
     echo "  worktree exec <branch> <cmd> [args...]   Run an openemr-cmd command against the worktree's openemr container"
     echo "  worktree list                      List all worktrees and their running status"
     echo "  worktree regen <branch>            Regenerate override/env files for a worktree"
+    echo "                                     Apply them, or host git config changes, with: worktree down <branch> --keep-volumes, then worktree up <branch>"
     echo "  worktree prune [--dry-run]         Remove state entries whose worktree dir is gone or invalid"
     echo "  wt                                 Alias for worktree"
     echo 'docker-management:'

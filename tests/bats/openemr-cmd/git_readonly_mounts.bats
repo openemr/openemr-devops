@@ -65,6 +65,7 @@ expected_volumes() {
       - "${GIT_REAL}/worktrees:${GIT_REAL}/worktrees:ro"
       - "${admin}:${admin}:rw"
       - "${admin}/commondir:${admin}/commondir:ro"
+      - "${admin}/modules:${admin}/modules:ro"
       - "${PARENT_REAL}/openemr-wt-${slug}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 EOF
 }
@@ -105,7 +106,7 @@ EOF
 
     run openemr_volumes "$(override_for ro-nomod)"
     assert_success
-    refute_output --partial "/modules:"
+    refute_output --partial "${GIT_REAL}/modules:"
 }
 
 @test "git_ro: creates a missing hooks/ as the current user" {
@@ -148,4 +149,33 @@ EOF
     run oc_wt regen ro-ptr
     assert_failure
     assert_output --partial "is not directly under"
+}
+
+@test "git_ro: creates the worktree's own modules/ as the current user" {
+    oc_wt add ro-wtmod -b --env easy >/dev/null
+    local admin="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtmod"
+    [[ -d "${admin}/modules" ]] || fail "worktree modules/ not created"
+    [[ -O "${admin}/modules" ]] || fail "worktree modules/ not owned by the current user"
+}
+
+@test "git_ro: config.worktree files mounted read-only when extensions.worktreeConfig is on" {
+    git -C "${TMP_ROOT}" config extensions.worktreeConfig true
+    oc_wt add ro-wtcfg -b --env easy >/dev/null
+    local admin="${GIT_REAL}/worktrees/openemr-wt-ro-wtcfg"
+    [[ -f "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree not created"
+    [[ -f "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtcfg/config.worktree" ]] || fail "worktree config.worktree not created"
+
+    run openemr_volumes "$(override_for ro-wtcfg)"
+    assert_success
+    assert_line "      - \"${GIT_REAL}/config.worktree:${GIT_REAL}/config.worktree:ro\""
+    assert_line "      - \"${admin}/config.worktree:${admin}/config.worktree:ro\""
+}
+
+@test "git_ro: no config.worktree mounts or files when extensions.worktreeConfig is off" {
+    oc_wt add ro-nowtcfg -b --env easy >/dev/null
+    [[ ! -e "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree created unexpectedly"
+
+    run openemr_volumes "$(override_for ro-nowtcfg)"
+    assert_success
+    refute_output --partial "config.worktree"
 }
