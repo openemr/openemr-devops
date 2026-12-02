@@ -610,7 +610,9 @@ wt_write_override() {
         if [[ -s "${f}" ]]; then
             echo "warning: '${f}' is not empty; check its contents (git config --file '${f}' --list)" >&2
         elif [[ ! -e "${f}" ]]; then
-            : > "${f}"
+            # noclobber: fail rather than follow anything created at the
+            # path since the checks above.
+            (set -C; : > "${f}") 2>/dev/null || wt_die "Refusing: '${f}' appeared while it was being created"
         fi
     done
 
