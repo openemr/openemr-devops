@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.55"
+VERSION="1.0.56"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -558,6 +558,40 @@ wt_write_override() {
         || wt_die "Cannot resolve primary .git: '${primary_root_real}/.git'"
     [[ -d "${primary_git_real}" ]] || wt_die "Primary .git is not a directory: '${primary_git_real}'"
 
+    # The files the host's git reads to decide what to run (hooks, config,
+    # submodule hooks/config) and the pointers that tell it which git
+    # directory to use (the worktree's .git file and the commondir files
+    # under .git/worktrees/) are mounted read-only on top of the RW .git, so
+    # code running in the container can't change what the host's git does.
+    # Git itself only needs to write objects, refs, and this worktree's own
+    # admin dir, which stay writable.
+    [[ -L "${primary_git_real}/hooks" ]] && wt_die "Refusing: '${primary_git_real}/hooks' is a symlink"
+    [[ -L "${primary_git_real}/config" ]] && wt_die "Refusing: '${primary_git_real}/config' is a symlink"
+    [[ -f "${primary_git_real}/config" ]] || wt_die "Missing primary git config: '${primary_git_real}/config'"
+    # Create hooks/ as the current user if absent; otherwise docker would
+    # create the bind-mount source as root.
+    mkdir -p "${primary_git_real}/hooks"
+    local primary_git_modules=""
+    if [[ -d "${primary_git_real}/modules" && ! -L "${primary_git_real}/modules" ]]; then
+        primary_git_modules="${primary_git_real}/modules"
+    fi
+
+    # This worktree's admin dir, from its .git pointer file
+    # ('gitdir: <path>', absolute or relative to the worktree).
+    [[ -f "${dir}/.git" && ! -L "${dir}/.git" ]] || wt_die "Worktree .git is not a regular file: '${dir}/.git'"
+    local wt_gitdir_line wt_gitdir wt_admin_real
+    IFS= read -r wt_gitdir_line < "${dir}/.git" || true
+    wt_gitdir=${wt_gitdir_line#gitdir: }
+    [[ "${wt_gitdir}" != "${wt_gitdir_line}" && -n "${wt_gitdir}" ]] \
+        || wt_die "Cannot parse worktree .git pointer: '${dir}/.git'"
+    [[ "${wt_gitdir}" == /* ]] || wt_gitdir="${dir}/${wt_gitdir}"
+    wt_admin_real=$("${OE_REALPATH_E[@]}" "${wt_gitdir}") \
+        || wt_die "Cannot resolve worktree git dir: '${wt_gitdir}'"
+    if [[ "${wt_admin_real}" != "${primary_git_real}/worktrees/"* || "${wt_admin_real}" == "${primary_git_real}/worktrees/"*/* ]]; then
+        wt_die "Refusing: worktree git dir '${wt_admin_real}' is not directly under '${primary_git_real}/worktrees/'"
+    fi
+    [[ -f "${wt_admin_real}/commondir" ]] || wt_die "Missing worktree commondir: '${wt_admin_real}/commondir'"
+
     local override_file="${dir}/${compose_subdir}/docker-compose.override.yml"
 
     # Header + core volumes (all envs)
@@ -606,7 +640,11 @@ OVEOF
     #      resolves and host-installed git tooling (husky, lint-staged, prek,
     #      etc.) sees a valid repo. Mounted RW because git writes refs,
     #      indexes, packed objects, and the worktree-specific state in
-    #      <primary>/.git/worktrees/<slug>/.
+    #      <primary>/.git/worktrees/<slug>/. Layered on top, read-only:
+    #      hooks/, config, modules/ (when present), worktrees/ (with this
+    #      worktree's own admin dir writable again, except its commondir),
+    #      and the worktree's .git pointer file. Docker applies the more
+    #      specific mount for each subpath.
     #   2. Library bind-mount absolute paths (relative paths in the base
     #      compose break when the compose file is loaded from a worktree
     #      checkout that does not match the base compose's own directory).
@@ -634,6 +672,19 @@ services:
       HOST_GID: "${host_gid}"
     volumes:
       - "${primary_git_real}:${primary_git_real}:rw"
+      - "${primary_git_real}/hooks:${primary_git_real}/hooks:ro"
+      - "${primary_git_real}/config:${primary_git_real}/config:ro"
+OVEOF
+    if [[ -n "${primary_git_modules}" ]]; then
+        cat >> "${override_file}" <<OVEOF
+      - "${primary_git_modules}:${primary_git_modules}:ro"
+OVEOF
+    fi
+    cat >> "${override_file}" <<OVEOF
+      - "${primary_git_real}/worktrees:${primary_git_real}/worktrees:ro"
+      - "${wt_admin_real}:${wt_admin_real}:rw"
+      - "${wt_admin_real}/commondir:${wt_admin_real}/commondir:ro"
+      - "${wt_root_real}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 OVEOF
 
     # easy-redis: php.ini is mounted directly into the openemr container.

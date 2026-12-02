@@ -34,6 +34,12 @@ services:
       HOST_GID: "__HOST_GID__"
     volumes:
       - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:rw"
+      - "__TMP_PARENT__/primary/.git/hooks:__TMP_PARENT__/primary/.git/hooks:ro"
+      - "__TMP_PARENT__/primary/.git/config:__TMP_PARENT__/primary/.git/config:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees:__TMP_PARENT__/primary/.git/worktrees:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis:rw"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/commondir:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/commondir:ro"
+      - "__TMP_PARENT__/openemr-wt-golden-easy-redis/.git:/var/www/localhost/htdocs/openemr/.git:ro"
       - "__TMP_PARENT__/openemr-wt-golden-easy-redis/docker/development-easy-redis/php.ini:/usr/local/etc/php/php.ini:ro"
 
   mysql:

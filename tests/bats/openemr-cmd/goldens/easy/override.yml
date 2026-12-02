@@ -34,6 +34,12 @@ services:
       HOST_GID: "__HOST_GID__"
     volumes:
       - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:rw"
+      - "__TMP_PARENT__/primary/.git/hooks:__TMP_PARENT__/primary/.git/hooks:ro"
+      - "__TMP_PARENT__/primary/.git/config:__TMP_PARENT__/primary/.git/config:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees:__TMP_PARENT__/primary/.git/worktrees:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy:rw"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy/commondir:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy/commondir:ro"
+      - "__TMP_PARENT__/openemr-wt-golden-easy/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 
   mysql:
     volumes:
