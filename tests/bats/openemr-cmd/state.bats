@@ -121,3 +121,58 @@ oc_run_state() {
     assert_success
     assert_output "3"
 }
+
+# The HTTP, phpMyAdmin and MySQL port bases are 10 apart (8300/8310/8320), so
+# offsets 10 or 20 apart would share a port. wt_next_offset must skip them.
+
+@test "wt_next_offset skips offsets 10 and 20 away: used=[1..9] -> 30" {
+    oc_run_state '
+        for o in 1 2 3 4 5 6 7 8 9; do
+            wt_state_set "b${o}" "${o}" "/tmp/${o}" "easy"
+        done
+        wt_next_offset
+    '
+    assert_success
+    assert_output "30"
+}
+
+@test "wt_next_offset continues the 30s block: used=[1..9,30..39] -> 60" {
+    oc_run_state '
+        for o in 1 2 3 4 5 6 7 8 9 30 31 32 33 34 35 36 37 38 39; do
+            wt_state_set "b${o}" "${o}" "/tmp/${o}" "easy"
+        done
+        wt_next_offset
+    '
+    assert_success
+    assert_output "60"
+}
+
+@test "wt_next_offset avoids an existing offset 10 away: used=[1,12] -> 3, never 2" {
+    oc_run_state '
+        wt_state_set "b12" 12 "/tmp/a" "easy"
+        wt_state_set "b1" 1 "/tmp/b" "easy"
+        wt_next_offset
+    '
+    assert_success
+    # 2 would collide with 12: 8312 is both the HTTP port of 12 and the phpMyAdmin port of 2.
+    assert_output "3"
+}
+
+@test "wt_next_offset never hands out ports that collide with any stack or the primary" {
+    oc_run_state '
+        for n in $(seq 1 25); do
+            o=$(wt_next_offset)
+            wt_state_set "b${n}" "${o}" "/tmp/${n}" "easy"
+        done
+        jq -r "[.[].offset] | .[]" "${WT_STATE_FILE}"
+    '
+    assert_success
+    # Every HTTP, phpMyAdmin and MySQL port across the 25 stacks plus the
+    # primary (offset 0) must be distinct.
+    local ports
+    ports=$( { echo 0; echo "${output}"; } | while read -r o; do
+        echo $((8300 + o)); echo $((8310 + o)); echo $((8320 + o))
+    done | sort)
+    [[ "$(echo "${ports}" | wc -l)" -eq 78 ]] || fail "expected 78 ports"
+    [[ -z "$(echo "${ports}" | uniq -d)" ]] || fail "duplicate ports: $(echo "${ports}" | uniq -d | tr '\n' ' ')"
+}
