@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.54"
+VERSION="1.0.55"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -278,11 +278,22 @@ wt_state_remove() {
     mv "${tmp}" "${WT_STATE_FILE}"
 }
 
+# Pick the lowest free offset whose ports can't collide with another stack.
+#
+# The HTTP, phpMyAdmin and MySQL ports are 8300, 8310 and 8320 plus the
+# offset, so their bases are 10 apart. Two stacks whose offsets differ by 10
+# or 20 would claim the same port (offset 12's HTTP 8312 is offset 2's
+# phpMyAdmin), and offsets 10 and 20 would collide with the primary stack,
+# which runs at offset 0. Skip any candidate 10 or 20 away from an offset in
+# use, counting the primary's 0. Offsets 1-9 are unchanged; after them,
+# allocation continues at 30-39, then 60-69, and so on.
 wt_next_offset() {
     local used
-    used=$(jq '[.[].offset] | sort | .[]' "${WT_STATE_FILE}" 2>/dev/null || true)
+    used=" 0 $(jq -r '[.[].offset] | .[]' "${WT_STATE_FILE}" 2>/dev/null | tr '\n' ' ' || true)"
     local i=1
-    while echo "${used}" | grep -qx "${i}" 2>/dev/null; do
+    while [[ "${used}" == *" ${i} "* \
+        || "${used}" == *" $((i - 10)) "* || "${used}" == *" $((i + 10)) "* \
+        || "${used}" == *" $((i - 20)) "* || "${used}" == *" $((i + 20)) "* ]]; do
         ((i++))
     done
     echo "${i}"
