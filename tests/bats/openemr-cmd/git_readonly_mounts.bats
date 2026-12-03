@@ -1,11 +1,12 @@
-# BATS: wt_write_override mounts the host-git control files read-only.
+# BATS: wt_write_override mounts the primary .git read-only.
 #
-# The primary repo's .git is bind-mounted RW so in-container git works.
-# On top of it, the files the host's git reads to decide what to run
-# (hooks/, config, modules/) and the pointers that pick the git directory
-# (.git/worktrees/ with each commondir, and the worktree's .git file) are
-# mounted read-only, with this worktree's own admin dir writable again.
-# These tests pin the emitted mounts, their order, and the guards.
+# The primary repo's .git is bind-mounted read-only so code in the
+# container can't change what the host's git runs or reads (hooks/,
+# config, modules/, the other worktrees). objects/, refs/, logs/ and this
+# worktree's own admin dir are writable again so in-container git can
+# commit; the admin dir's commondir, modules/ and config.worktree and the
+# worktree's .git pointer stay read-only. These tests pin the emitted
+# mounts, their order, and the guards.
 
 load '../test_helper/bats-support/load'
 load '../test_helper/bats-assert/load'
@@ -59,20 +60,19 @@ openemr_volumes() {
 expected_volumes() {
     local slug=$1 admin="${GIT_REAL}/worktrees/openemr-wt-$1"
     cat <<EOF
-      - "${GIT_REAL}:${GIT_REAL}:rw"
-      - "${GIT_REAL}/hooks:${GIT_REAL}/hooks:ro"
-      - "${GIT_REAL}/config:${GIT_REAL}/config:ro"
-      - "${GIT_REAL}/worktrees:${GIT_REAL}/worktrees:ro"
+      - "${GIT_REAL}:${GIT_REAL}:ro"
+      - "${GIT_REAL}/objects:${GIT_REAL}/objects:rw"
+      - "${GIT_REAL}/refs:${GIT_REAL}/refs:rw"
+      - "${GIT_REAL}/logs:${GIT_REAL}/logs:rw"
       - "${admin}:${admin}:rw"
       - "${admin}/commondir:${admin}/commondir:ro"
       - "${admin}/modules:${admin}/modules:ro"
-      - "${PARENT_REAL}/openemr-wt-${slug}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
-      - "${GIT_REAL}/config.worktree:${GIT_REAL}/config.worktree:ro"
       - "${admin}/config.worktree:${admin}/config.worktree:ro"
+      - "${PARENT_REAL}/openemr-wt-${slug}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 EOF
 }
 
-@test "git_ro: add emits the read-only git mounts in order after the RW .git mount" {
+@test "git_ro: add emits the read-only .git mount and the writable subpaths in order" {
     oc_wt add ro-order -b --env easy >/dev/null
     local override
     override=$(override_for ro-order)
@@ -93,30 +93,34 @@ EOF
     done < <(openemr_volumes "$(override_for ro-src)")
 }
 
-@test "git_ro: modules/ is mounted read-only when the primary has submodules" {
+@test "git_ro: no separate mounts for hooks/, config or modules/ (covered by the read-only base)" {
     mkdir -p "${TMP_ROOT}/.git/modules/sub"
-    oc_wt add ro-mod -b --env easy >/dev/null
+    oc_wt add ro-base -b --env easy >/dev/null
 
-    run openemr_volumes "$(override_for ro-mod)"
+    run openemr_volumes "$(override_for ro-base)"
     assert_success
-    assert_line "      - \"${GIT_REAL}/modules:${GIT_REAL}/modules:ro\""
-}
-
-@test "git_ro: no modules/ mount when the primary has no submodules" {
-    rm -rf "${TMP_ROOT}/.git/modules"
-    oc_wt add ro-nomod -b --env easy >/dev/null
-
-    run openemr_volumes "$(override_for ro-nomod)"
-    assert_success
+    refute_output --partial "${GIT_REAL}/hooks:"
+    refute_output --partial "${GIT_REAL}/config:"
     refute_output --partial "${GIT_REAL}/modules:"
+    refute_output --partial "${GIT_REAL}/worktrees:"
+    refute_output --partial "${GIT_REAL}/config.worktree:"
 }
 
-@test "git_ro: creates a missing hooks/ as the current user" {
-    rm -rf "${TMP_ROOT}/.git/hooks"
-    oc_wt add ro-hooks -b --env easy >/dev/null
+@test "git_ro: reftable/ is mounted writable when the primary uses the reftable backend" {
+    mkdir -p "${TMP_ROOT}/.git/reftable"
+    oc_wt add ro-reftable -b --env easy >/dev/null
 
-    [[ -d "${TMP_ROOT}/.git/hooks" ]] || fail "hooks/ not created"
-    [[ -O "${TMP_ROOT}/.git/hooks" ]] || fail "hooks/ not owned by the current user"
+    run openemr_volumes "$(override_for ro-reftable)"
+    assert_success
+    assert_line "      - \"${GIT_REAL}/reftable:${GIT_REAL}/reftable:rw\""
+}
+
+@test "git_ro: creates a missing logs/ as the current user" {
+    rm -rf "${TMP_ROOT}/.git/logs"
+    oc_wt add ro-logs -b --env easy >/dev/null
+
+    [[ -d "${TMP_ROOT}/.git/logs" ]] || fail "logs/ not created"
+    [[ -O "${TMP_ROOT}/.git/logs" ]] || fail "logs/ not owned by the current user"
 }
 
 @test "git_ro: regen emits the same read-only mounts" {
@@ -132,14 +136,14 @@ EOF
     assert_output "$(expected_volumes ro-regen)"
 }
 
-@test "git_ro: refuses when the primary .git/hooks is a symlink" {
-    rm -rf "${TMP_ROOT}/.git/hooks"
+@test "git_ro: refuses when the primary .git/logs is a symlink" {
+    rm -rf "${TMP_ROOT}/.git/logs"
     mkdir -p "${TMP_PARENT}/elsewhere"
-    ln -s "${TMP_PARENT}/elsewhere" "${TMP_ROOT}/.git/hooks"
+    ln -s "${TMP_PARENT}/elsewhere" "${TMP_ROOT}/.git/logs"
 
-    run oc_wt add ro-hooklink -b --env easy
+    run oc_wt add ro-logslink -b --env easy
     assert_failure
-    assert_output --partial "hooks' is a symlink"
+    assert_output --partial "logs' is a symlink"
 }
 
 @test "git_ro: regen refuses when the worktree .git pointer leaves .git/worktrees/" {
@@ -160,28 +164,25 @@ EOF
     [[ -O "${admin}/modules" ]] || fail "worktree modules/ not owned by the current user"
 }
 
-@test "git_ro: config.worktree files mounted read-only when extensions.worktreeConfig is on" {
+@test "git_ro: worktree config.worktree created and mounted read-only when extensions.worktreeConfig is on" {
     git -C "${TMP_ROOT}" config extensions.worktreeConfig true
     oc_wt add ro-wtcfg -b --env easy >/dev/null
     local admin="${GIT_REAL}/worktrees/openemr-wt-ro-wtcfg"
-    [[ -f "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree not created"
     [[ -f "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtcfg/config.worktree" ]] || fail "worktree config.worktree not created"
+    [[ ! -e "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree created (the read-only base covers it)"
 
     run openemr_volumes "$(override_for ro-wtcfg)"
     assert_success
-    assert_line "      - \"${GIT_REAL}/config.worktree:${GIT_REAL}/config.worktree:ro\""
     assert_line "      - \"${admin}/config.worktree:${admin}/config.worktree:ro\""
 }
 
-@test "git_ro: config.worktree files created and mounted read-only when extensions.worktreeConfig is off" {
+@test "git_ro: worktree config.worktree created and mounted read-only when extensions.worktreeConfig is off" {
     oc_wt add ro-nowtcfg -b --env easy >/dev/null
     local admin="${GIT_REAL}/worktrees/openemr-wt-ro-nowtcfg"
-    [[ -f "${TMP_ROOT}/.git/config.worktree" && ! -s "${TMP_ROOT}/.git/config.worktree" ]] || fail "primary config.worktree not created empty"
-    [[ -f "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-nowtcfg/config.worktree" ]] || fail "worktree config.worktree not created"
+    [[ -f "${admin}/config.worktree" && ! -s "${admin}/config.worktree" ]] || fail "worktree config.worktree not created empty"
 
     run openemr_volumes "$(override_for ro-nowtcfg)"
     assert_success
-    assert_line "      - \"${GIT_REAL}/config.worktree:${GIT_REAL}/config.worktree:ro\""
     assert_line "      - \"${admin}/config.worktree:${admin}/config.worktree:ro\""
 }
 
@@ -195,11 +196,14 @@ EOF
     grep -q hooksPath "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtwarn/config.worktree" || fail "existing content was changed"
 }
 
-@test "git_ro: refuses when a config.worktree is a symlink" {
+@test "git_ro: regen refuses when the worktree config.worktree is a symlink" {
+    oc_wt add ro-wtcfglink -b --env easy >/dev/null
+    local cfg="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtcfglink/config.worktree"
+    rm -f "${cfg}"
     : > "${TMP_PARENT}/elsewhere-cfg"
-    ln -s "${TMP_PARENT}/elsewhere-cfg" "${TMP_ROOT}/.git/config.worktree"
+    ln -s "${TMP_PARENT}/elsewhere-cfg" "${cfg}"
 
-    run oc_wt add ro-wtcfglink -b --env easy
+    run oc_wt regen ro-wtcfglink
     assert_failure
     assert_output --partial "config.worktree' is a symlink"
 }

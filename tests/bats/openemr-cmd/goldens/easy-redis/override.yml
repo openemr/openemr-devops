@@ -33,16 +33,15 @@ services:
       HOST_UID: "__HOST_UID__"
       HOST_GID: "__HOST_GID__"
     volumes:
-      - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:rw"
-      - "__TMP_PARENT__/primary/.git/hooks:__TMP_PARENT__/primary/.git/hooks:ro"
-      - "__TMP_PARENT__/primary/.git/config:__TMP_PARENT__/primary/.git/config:ro"
-      - "__TMP_PARENT__/primary/.git/worktrees:__TMP_PARENT__/primary/.git/worktrees:ro"
+      - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:ro"
+      - "__TMP_PARENT__/primary/.git/objects:__TMP_PARENT__/primary/.git/objects:rw"
+      - "__TMP_PARENT__/primary/.git/refs:__TMP_PARENT__/primary/.git/refs:rw"
+      - "__TMP_PARENT__/primary/.git/logs:__TMP_PARENT__/primary/.git/logs:rw"
       - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis:rw"
       - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/commondir:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/commondir:ro"
       - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/modules:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/modules:ro"
-      - "__TMP_PARENT__/openemr-wt-golden-easy-redis/.git:/var/www/localhost/htdocs/openemr/.git:ro"
-      - "__TMP_PARENT__/primary/.git/config.worktree:__TMP_PARENT__/primary/.git/config.worktree:ro"
       - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/config.worktree:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-redis/config.worktree:ro"
+      - "__TMP_PARENT__/openemr-wt-golden-easy-redis/.git:/var/www/localhost/htdocs/openemr/.git:ro"
       - "__TMP_PARENT__/openemr-wt-golden-easy-redis/docker/development-easy-redis/php.ini:/usr/local/etc/php/php.ini:ro"
 
   mysql:

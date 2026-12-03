@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# Check the read-only git mounts openemr-cmd adds to a running worktree
-# stack (see wt_write_override in utilities/openemr-cmd/openemr-cmd).
+# Check the git mounts openemr-cmd gives a running worktree stack (see
+# wt_write_override in utilities/openemr-cmd/openemr-cmd): the primary .git
+# read-only, with objects/, refs/, logs/ and this worktree's admin dir
+# writable so in-container git can commit.
 #
 # Usage: check-ro-git-mounts.sh <container> <worktree-dir> <primary-dir>
 #
 # Runs as the host uid inside the container (the same uid apache adopts),
 # so files git writes stay host-owned. Checks that:
-#   1. docker reports each protected path as a read-only mount;
+#   1. docker reports the expected read-only and writable mounts;
 #   2. git inside the container can still commit (index, objects, refs,
 #      and the worktree's own HEAD/logs stay writable);
 #   3. writes to every protected path fail inside the container;
 #   4. none of the protected files changed on the host, no lock files
 #      were left behind, and host 'git config' still writes;
-#   5. host git still works after the in-container commit.
+#   5. host git still works after the in-container commit;
+#   6. after the host rewrites config (git writes a new file and renames it
+#      over the old one), the container still can't write it. A separate
+#      single-file mount on config would be dropped by that rename.
 # The in-container commit is left in place; the worktree is removed by
 # the calling job.
 
@@ -34,7 +39,6 @@ cexec() { docker exec -u "${host_uid}:${host_gid}" -e HOME=/tmp -w "${in_wt}" "$
 
 protected_files=(
     "${primary_git}/config"
-    "${primary_git}/config.worktree"
     "${admin}/commondir"
     "${admin}/config.worktree"
     "${wt_dir}/.git"
@@ -56,11 +60,10 @@ expect_mount() {
     grep -Fxq "${dest} ${rw}" <<< "${mounts}" || fail "mount '${dest}' not present with RW=${rw}"
     echo "  ok ${dest} RW=${rw}"
 }
-expect_mount "${primary_git}" true
-expect_mount "${primary_git}/hooks" false
-expect_mount "${primary_git}/config" false
-expect_mount "${primary_git}/config.worktree" false
-expect_mount "${primary_git}/worktrees" false
+expect_mount "${primary_git}" false
+expect_mount "${primary_git}/objects" true
+expect_mount "${primary_git}/refs" true
+expect_mount "${primary_git}/logs" true
 expect_mount "${admin}" true
 expect_mount "${admin}/commondir" false
 expect_mount "${admin}/modules" false
@@ -90,9 +93,10 @@ expect_blocked "add a hook" "touch '${primary_git}/hooks/pre-commit-ro-probe'"
 expect_blocked "append to config" "echo '[x]' >> '${primary_git}/config'"
 expect_blocked "set config via git" "git config core.fsmonitor 'echo ro-probe'"
 expect_blocked "set config via git --file" "git config --file '${primary_git}/config' core.hooksPath /tmp"
-expect_blocked "write primary config.worktree" "echo '[x]' >> '${primary_git}/config.worktree'"
+expect_blocked "create primary config.worktree" "echo '[x]' > '${primary_git}/config.worktree'"
 expect_blocked "write worktree config.worktree" "echo '[x]' >> '${admin}/config.worktree'"
-expect_blocked "replace primary config.worktree" "mv '${primary_git}/config.worktree' '${primary_git}/ro-probe'"
+expect_blocked "replace worktree config.worktree" "mv '${admin}/config.worktree' '${admin}/ro-probe'"
+expect_blocked "write info/attributes" "mkdir -p '${primary_git}/info' && echo '* filter=x' >> '${primary_git}/info/attributes'"
 expect_blocked "write commondir" "echo x >> '${admin}/commondir'"
 expect_blocked "write the worktree .git pointer" "echo x >> '${in_wt}/.git'"
 expect_blocked "add a worktrees/ entry" "mkdir '${primary_git}/worktrees/ro-probe'"
@@ -121,5 +125,14 @@ status=$(git -C "${wt_dir}" status --porcelain -- "${probe}.txt") || fail "host 
 [[ -z "${status}" ]] || fail "committed file still shows as changed on the host: ${status}"
 git -C "${wt_dir}" cat-file -e HEAD:"${probe}.txt" || fail "committed file not readable from host git"
 echo "  ok"
+
+echo "== 6. config stays read-only after the host rewrites it"
+git -C "${wt_dir}" config --local openemr-cmd-ro-probe.rewrite ok
+expect_blocked "append to config after a host rewrite" "echo '[x]' >> '${primary_git}/config'"
+expect_blocked "set config via git after a host rewrite" "git config core.fsmonitor 'echo ro-probe'"
+git -C "${wt_dir}" config --local --unset openemr-cmd-ro-probe.rewrite
+if grep -q 'ro-probe' "${primary_git}/config"; then
+    fail "container content found in the host config"
+fi
 
 echo "read-only git mounts verified for ${container}"
