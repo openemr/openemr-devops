@@ -1671,6 +1671,33 @@ jobs:
               || { echo "FAIL: commit subject = '${subj}' (expected 'test(ci): prek probe')"; exit 1; }
           echo "happy-path commit landed: $(git rev-parse --short HEAD) ${subj}"
 
+      - name: "TEST 4 (partial staging): staged change commits, unstaged change survives"
+        working-directory: openemr-wt-prek-e2e
+        run: |
+          # With unstaged changes in a file being committed, prek sets
+          # them aside, runs the hooks on the staged content, then puts
+          # them back. That runs git inside the container against the
+          # read-only primary .git (only objects/, refs/, logs/ and this
+          # worktree's admin dir are writable), so pin that it still works.
+          printf 'prek probe content\nstaged line\n' > openemr-prek-probe.txt
+          git add openemr-prek-probe.txt
+          printf 'prek probe content\nstaged line\nunstaged line\n' > openemr-prek-probe.txt
+          head_before=$(git rev-parse HEAD)
+          git commit -m "test(ci): prek partial staging probe" > /tmp/commit-partial.log 2>&1 \
+              || { cat /tmp/commit-partial.log; echo "FAIL: commit with unstaged changes failed"; exit 1; }
+          cat /tmp/commit-partial.log
+          parent=$(git rev-parse HEAD~1)
+          [[ "${parent}" = "${head_before}" ]] \
+              || { echo "FAIL: HEAD did not advance by one commit"; exit 1; }
+          committed=$(git show HEAD:openemr-prek-probe.txt)
+          [[ "${committed}" = $'prek probe content\nstaged line' ]] \
+              || { echo "FAIL: committed content wrong: ${committed}"; exit 1; }
+          grep -Fxq "unstaged line" openemr-prek-probe.txt \
+              || { echo "FAIL: unstaged change was lost"; cat openemr-prek-probe.txt; exit 1; }
+          git diff --quiet --cached \
+              || { echo "FAIL: index not clean after commit"; git diff --cached; exit 1; }
+          echo "partial-staging commit landed and the unstaged change survived"
+
       - name: Rewind the test commit before teardown
         working-directory: openemr-wt-prek-e2e
         run: |
@@ -1679,7 +1706,7 @@ jobs:
           # cleanup symmetric (state visible if someone inspects
           # post-failure) and avoids a stray ref on the test branch
           # carrying the probe commit in the shared .git.
-          git reset --hard HEAD~1
+          git reset --hard HEAD~2
           [[ ! -f openemr-prek-probe.txt ]] \
               || { echo "FAIL: probe file still on disk after reset"; ls -la; exit 1; }
 

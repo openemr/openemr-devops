@@ -612,6 +612,12 @@ wt_write_override() {
     # single mounts inside the writable admin dir, so a host command that
     # replaces one (git worktree repair or move, git config --worktree)
     # makes it writable in a running stack until the stack is recreated.
+    # The primary's config.worktree needs no mount, but a stack from before
+    # the read-only base could have written one; point it out too.
+    local primary_wt_config="${primary_git_real}/config.worktree"
+    if [[ -s "${primary_wt_config}" ]]; then
+        echo "warning: '${primary_wt_config}' is not empty; check its contents (git config --file '${primary_wt_config}' --list)" >&2
+    fi
     local wt_config="${wt_admin_real}/config.worktree"
     [[ -L "${wt_config}" ]] && wt_die "Refusing: '${wt_config}' is a symlink"
     if [[ -s "${wt_config}" ]]; then

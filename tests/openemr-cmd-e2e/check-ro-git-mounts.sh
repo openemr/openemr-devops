@@ -71,6 +71,9 @@ expect_mount "${admin}/config.worktree" false
 expect_mount "${in_wt}/.git" false
 
 echo "== 2. in-container commit"
+# Pack every ref first, as gc does on long-lived repos, so the commit has
+# to move a branch that only exists in packed-refs (read-only here).
+git -C "${wt_dir}" pack-refs --all
 probe="ro-git-probe-${container}-$$-${RANDOM}"
 # shellcheck disable=SC2310 # failure is handled by the || fail
 cexec "echo '${probe}' > '${probe}.txt' && git add '${probe}.txt' \
@@ -79,6 +82,21 @@ cexec "echo '${probe}' > '${probe}.txt' && git add '${probe}.txt' \
 subject=$(git -C "${wt_dir}" log -1 --format=%s)
 [[ "${subject}" == "test: ${probe}" ]] || fail "host does not see the in-container commit (HEAD subject '${subject}')"
 echo "  ok commit visible on host: ${subject}"
+# Other everyday git operations that only write objects, refs, logs and
+# the worktree's admin dir.
+expect_works() {
+    local what=$1 cmd=$2
+    # shellcheck disable=SC2310 # failure is handled by the || fail
+    cexec "${cmd}" > /dev/null 2>&1 || fail "container could not ${what}"
+    echo "  ok works: ${what}"
+}
+gitid="git -c user.name='ro e2e' -c user.email='ro-e2e@example.invalid' -c commit.gpgsign=false"
+expect_works "create and switch branches" \
+    "git switch -q -c '${probe}-b' && git switch -q -"
+expect_works "stash and pop" \
+    "echo stash >> '${probe}.txt' && ${gitid} stash push -q && git stash pop -q && git checkout -q -- '${probe}.txt'"
+expect_works "commit when auto gc triggers (gc itself can't run here)" \
+    "${gitid} -c gc.auto=1 -c gc.autoDetach=false commit -q --allow-empty --no-verify -m 'test: ${probe} gc'"
 
 echo "== 3. writes to protected paths fail in the container"
 expect_blocked() {

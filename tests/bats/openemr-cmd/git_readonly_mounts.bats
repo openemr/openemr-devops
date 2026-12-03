@@ -196,6 +196,15 @@ EOF
     grep -q hooksPath "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtwarn/config.worktree" || fail "existing content was changed"
 }
 
+@test "git_ro: warns about a primary config.worktree that has content" {
+    oc_wt add ro-pwarn -b --env easy >/dev/null
+    printf '[core]\n\thooksPath = .githooks\n' > "${TMP_ROOT}/.git/config.worktree"
+
+    run oc_wt regen ro-pwarn
+    assert_success
+    assert_output --partial "/.git/config.worktree' is not empty"
+}
+
 @test "git_ro: regen refuses when the worktree config.worktree is a symlink" {
     oc_wt add ro-wtcfglink -b --env easy >/dev/null
     local cfg="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtcfglink/config.worktree"
