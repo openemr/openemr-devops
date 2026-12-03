@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Check the read-only git mounts openemr-cmd adds to a running worktree
+# stack (see wt_write_override in utilities/openemr-cmd/openemr-cmd).
+#
+# Usage: check-ro-git-mounts.sh <container> <worktree-dir> <primary-dir>
+#
+# Runs as the host uid inside the container (the same uid apache adopts),
+# so files git writes stay host-owned. Checks that:
+#   1. docker reports each protected path as a read-only mount;
+#   2. git inside the container can still commit (index, objects, refs,
+#      and the worktree's own HEAD/logs stay writable);
+#   3. writes to every protected path fail inside the container;
+#   4. none of the protected files changed on the host, no lock files
+#      were left behind, and host 'git config' still writes;
+#   5. host git still works after the in-container commit.
+# The in-container commit is left in place; the worktree is removed by
+# the calling job.
+
+set -euo pipefail
+
+container=$1
+wt_dir=$(cd "$2" && pwd -P)
+primary_git=$(cd "$3/.git" && pwd -P)
+
+gitdir_line=$(head -n 1 "${wt_dir}/.git")
+admin=$(cd "${gitdir_line#gitdir: }" && pwd -P)
+in_wt=/var/www/localhost/htdocs/openemr
+
+host_uid=$(id -u)
+host_gid=$(id -g)
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+cexec() { docker exec -u "${host_uid}:${host_gid}" -e HOME=/tmp -w "${in_wt}" "${container}" sh -c "$1"; }
+
+protected_files=(
+    "${primary_git}/config"
+    "${primary_git}/config.worktree"
+    "${admin}/commondir"
+    "${admin}/config.worktree"
+    "${wt_dir}/.git"
+)
+
+snapshot() {
+    {
+        sha256sum "${protected_files[@]}"
+        find "${primary_git}/hooks" "${admin}/modules" -type f -exec sha256sum {} +
+        find "${primary_git}/hooks" "${admin}/modules" "${primary_git}/worktrees" -mindepth 1 -maxdepth 1 | sort
+    } | sort
+}
+before=$(snapshot)
+
+echo "== 1. docker mount flags"
+mounts=$(docker inspect --format '{{range .Mounts}}{{.Destination}} {{.RW}}{{"\n"}}{{end}}' "${container}")
+expect_mount() {
+    local dest=$1 rw=$2
+    grep -Fxq "${dest} ${rw}" <<< "${mounts}" || fail "mount '${dest}' not present with RW=${rw}"
+    echo "  ok ${dest} RW=${rw}"
+}
+expect_mount "${primary_git}" true
+expect_mount "${primary_git}/hooks" false
+expect_mount "${primary_git}/config" false
+expect_mount "${primary_git}/config.worktree" false
+expect_mount "${primary_git}/worktrees" false
+expect_mount "${admin}" true
+expect_mount "${admin}/commondir" false
+expect_mount "${admin}/modules" false
+expect_mount "${admin}/config.worktree" false
+expect_mount "${in_wt}/.git" false
+
+echo "== 2. in-container commit"
+probe="ro-git-probe-${container}-$$-${RANDOM}"
+# shellcheck disable=SC2310 # failure is handled by the || fail
+cexec "echo '${probe}' > '${probe}.txt' && git add '${probe}.txt' \
+    && git -c user.name='ro e2e' -c user.email='ro-e2e@example.invalid' -c commit.gpgsign=false \
+       commit --no-verify -q -m 'test: ${probe}'" || fail "in-container commit failed"
+subject=$(git -C "${wt_dir}" log -1 --format=%s)
+[[ "${subject}" == "test: ${probe}" ]] || fail "host does not see the in-container commit (HEAD subject '${subject}')"
+echo "  ok commit visible on host: ${subject}"
+
+echo "== 3. writes to protected paths fail in the container"
+expect_blocked() {
+    local what=$1 cmd=$2
+    # shellcheck disable=SC2310 # a failing command is the expected result
+    if cexec "${cmd}" > /dev/null 2>&1; then
+        fail "container could ${what}"
+    fi
+    echo "  ok blocked: ${what}"
+}
+expect_blocked "add a hook" "touch '${primary_git}/hooks/pre-commit-ro-probe'"
+expect_blocked "append to config" "echo '[x]' >> '${primary_git}/config'"
+expect_blocked "set config via git" "git config core.fsmonitor 'echo ro-probe'"
+expect_blocked "set config via git --file" "git config --file '${primary_git}/config' core.hooksPath /tmp"
+expect_blocked "write primary config.worktree" "echo '[x]' >> '${primary_git}/config.worktree'"
+expect_blocked "write worktree config.worktree" "echo '[x]' >> '${admin}/config.worktree'"
+expect_blocked "replace primary config.worktree" "mv '${primary_git}/config.worktree' '${primary_git}/ro-probe'"
+expect_blocked "write commondir" "echo x >> '${admin}/commondir'"
+expect_blocked "write the worktree .git pointer" "echo x >> '${in_wt}/.git'"
+expect_blocked "add a worktrees/ entry" "mkdir '${primary_git}/worktrees/ro-probe'"
+expect_blocked "write worktree modules/" "touch '${admin}/modules/ro-probe'"
+for other in "${primary_git}"/worktrees/*; do
+    [[ "${other}" == "${admin}" ]] && continue
+    expect_blocked "write another worktree's HEAD (${other##*/})" "echo x >> '${other}/HEAD'"
+done
+
+echo "== 4. protected files unchanged on the host"
+after=$(snapshot)
+if [[ "${before}" != "${after}" ]]; then
+    diff <(echo "${before}") <(echo "${after}") || true
+    fail "protected paths changed on the host"
+fi
+# A refused config write must not leave config.lock behind, or host
+# 'git config' would fail until it's removed.
+leftover=$(find "${primary_git}" "${admin}" -maxdepth 1 \( -name 'config.lock' -o -name 'config.worktree.lock' -o -name 'ro-probe' \))
+[[ -z "${leftover}" ]] || fail "left behind on the host: ${leftover}"
+git -C "${wt_dir}" config --local openemr-cmd-ro-probe.check ok || fail "host git config write failed"
+git -C "${wt_dir}" config --local --unset openemr-cmd-ro-probe.check
+echo "  ok"
+
+echo "== 5. host git still works"
+status=$(git -C "${wt_dir}" status --porcelain -- "${probe}.txt") || fail "host git status failed"
+[[ -z "${status}" ]] || fail "committed file still shows as changed on the host: ${status}"
+git -C "${wt_dir}" cat-file -e HEAD:"${probe}.txt" || fail "committed file not readable from host git"
+echo "  ok"
+
+echo "read-only git mounts verified for ${container}"
