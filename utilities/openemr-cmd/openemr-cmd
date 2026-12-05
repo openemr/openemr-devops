@@ -594,6 +594,7 @@ wt_write_override() {
     if [[ "${wt_admin_real}" != "${primary_git_real}/worktrees/"* || "${wt_admin_real}" == "${primary_git_real}/worktrees/"*/* ]]; then
         wt_die "Refusing: worktree git dir '${wt_admin_real}' is not directly under '${primary_git_real}/worktrees/'"
     fi
+    [[ -L "${wt_admin_real}/commondir" ]] && wt_die "Refusing: '${wt_admin_real}/commondir' is a symlink"
     [[ -f "${wt_admin_real}/commondir" ]] || wt_die "Missing worktree commondir: '${wt_admin_real}/commondir'"
 
     # Submodules initialized in a linked worktree keep their git dirs under

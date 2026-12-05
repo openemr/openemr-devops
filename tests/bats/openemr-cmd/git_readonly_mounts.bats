@@ -157,6 +157,18 @@ EOF
     assert_output --partial "is not directly under"
 }
 
+@test "git_ro: regen refuses when the worktree commondir is a symlink" {
+    oc_wt add ro-cdlink -b --env easy >/dev/null
+    local cd="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-cdlink/commondir"
+    cp "${cd}" "${TMP_PARENT}/elsewhere-commondir"
+    rm -f "${cd}"
+    ln -s "${TMP_PARENT}/elsewhere-commondir" "${cd}"
+
+    run oc_wt regen ro-cdlink
+    assert_failure
+    assert_output --partial "commondir' is a symlink"
+}
+
 @test "git_ro: creates the worktree's own modules/ as the current user" {
     oc_wt add ro-wtmod -b --env easy >/dev/null
     local admin="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtmod"
