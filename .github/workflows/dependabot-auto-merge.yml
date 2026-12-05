@@ -1,11 +1,38 @@
 name: Dependabot Auto-Merge
 
+# Uses `pull_request`, not `pull_request_target`. GitHub blocks
+# `pull_request_target` on public repositories by default (enforced
+# 2026-12-02; see https://gh.io/securely-using-pull_request_target),
+# and `pull_request` is the safer trigger anyway: fork PRs get no
+# secrets and a read-only GITHUB_TOKEN.
+#
+# Runs triggered by Dependabot on `pull_request` can read only
+# Dependabot secrets, not Actions secrets, so AUTO_MERGE_APP_PRIVATE_KEY
+# must exist as an org (or repo) Dependabot secret. Actions variables
+# such as AUTO_MERGE_APP_CLIENT_ID remain readable.
 on:
-  pull_request_target:
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   auto-merge:
-    if: github.actor == 'dependabot[bot]'
+    # Check both who opened the PR and who triggered this run.
+    # github.actor alone is the most recent triggerer, which is not
+    # always the PR author.
+    #
+    # On `pull_request` this job runs the PR's own copy of the workflow
+    # and its actions, with the app key. Only run it on Dependabot
+    # `docker` branches, the only ecosystem auto-merged below. Those PRs
+    # change Dockerfiles only, never workflow or action code, so the steps
+    # holding the key always run the same code as master. A
+    # github-actions bump (e.g. a new create-github-app-token release)
+    # never gets the key before review.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' &&
+      startsWith(github.head_ref, 'dependabot/docker/')
     runs-on: ubuntu-latest
     steps:
       - name: Generate GitHub App token
