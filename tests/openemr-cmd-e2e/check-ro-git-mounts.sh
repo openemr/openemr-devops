@@ -8,7 +8,8 @@
 #
 # Runs as the host uid inside the container (the same uid apache adopts),
 # so files git writes stay host-owned. Checks that:
-#   1. docker reports the expected read-only and writable mounts;
+#   1. docker reports the expected read-only and writable mounts, and git
+#      in the container has automatic maintenance turned off;
 #   2. git inside the container can still commit (index, objects, refs,
 #      and the worktree's own HEAD/logs stay writable);
 #   3. writes to every protected path fail inside the container;
@@ -69,6 +70,12 @@ expect_mount "${admin}/commondir" false
 expect_mount "${admin}/modules" false
 expect_mount "${admin}/config.worktree" false
 expect_mount "${in_wt}/.git" false
+# The override turns off git's automatic maintenance in the container
+# (gc and pack-refs can't work against the read-only .git).
+# shellcheck disable=SC2016 # expanded by sh inside the container
+maint=$(cexec 'echo "$(git config --get maintenance.auto) $(git config --get gc.auto)"')
+[[ "${maint}" == "false 0" ]] || fail "maintenance settings not applied in the container (got '${maint}')"
+echo "  ok maintenance.auto=false gc.auto=0 in the container"
 
 echo "== 2. in-container commit"
 # Pack every ref first, as gc does on long-lived repos, so the commit has

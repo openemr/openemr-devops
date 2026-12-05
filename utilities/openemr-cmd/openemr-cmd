@@ -634,7 +634,7 @@ wt_write_override() {
     elif [[ ! -e "${wt_config}" ]]; then
         # noclobber: fail rather than follow anything created at the path
         # since the checks above.
-        (set -C; : > "${wt_config}") 2>/dev/null || wt_die "Refusing: '${wt_config}' appeared while it was being created"
+        (set -C; : > "${wt_config}") 2>/dev/null || wt_die "Cannot create '${wt_config}' (or something appeared there after the checks above)"
     fi
 
     local override_file="${dir}/${compose_subdir}/docker-compose.override.yml"

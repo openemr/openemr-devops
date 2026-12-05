@@ -116,8 +116,12 @@ EOF
 }
 
 @test "git_ro: creates a missing logs/ as the current user" {
-    rm -rf "${TMP_ROOT}/.git/logs"
+    # git worktree add writes reflogs itself, so remove logs/ afterwards
+    # (as with core.logAllRefUpdates=false) and regenerate.
     oc_wt add ro-logs -b --env easy >/dev/null
+    rm -rf "${TMP_ROOT}/.git/logs"
+    run oc_wt regen ro-logs
+    assert_success
 
     [[ -d "${TMP_ROOT}/.git/logs" ]] || fail "logs/ not created"
     [[ -O "${TMP_ROOT}/.git/logs" ]] || fail "logs/ not owned by the current user"
@@ -253,4 +257,138 @@ EOF
     run oc_wt regen ro-wtcfglink
     assert_failure
     assert_output --partial "config.worktree' is a symlink"
+}
+
+@test "git_ro: refuses when the primary .git/objects, refs or reftable is a symlink" {
+    local sub
+    for sub in objects refs reftable; do
+        rm -rf "${TMP_PARENT}/moved-${sub}"
+        if [[ -d "${TMP_ROOT}/.git/${sub}" ]]; then
+            mv "${TMP_ROOT}/.git/${sub}" "${TMP_PARENT}/moved-${sub}"
+        else
+            mkdir -p "${TMP_PARENT}/moved-${sub}"
+        fi
+        ln -s "${TMP_PARENT}/moved-${sub}" "${TMP_ROOT}/.git/${sub}"
+
+        run oc_wt add "ro-link-${sub}" -b --env easy
+        assert_failure
+        assert_output --partial "${sub}' is a symlink"
+
+        rm "${TMP_ROOT}/.git/${sub}"
+        if [[ "${sub}" != "reftable" ]]; then
+            mv "${TMP_PARENT}/moved-${sub}" "${TMP_ROOT}/.git/${sub}"
+        fi
+    done
+}
+
+@test "git_ro: regen refuses when the primary .git has no refs/" {
+    oc_wt add ro-norefs -b --env easy >/dev/null
+    mv "${TMP_ROOT}/.git/refs" "${TMP_PARENT}/refs-aside"
+
+    run oc_wt regen ro-norefs
+    mv "${TMP_PARENT}/refs-aside" "${TMP_ROOT}/.git/refs"
+    assert_failure
+    assert_output --partial "missing objects/ or refs/"
+}
+
+@test "git_ro: regen refuses when the worktree .git is a symlink or a directory" {
+    oc_wt add ro-ptrkind -b --env easy >/dev/null
+    local ptr="${TMP_PARENT}/openemr-wt-ro-ptrkind/.git"
+    cp "${ptr}" "${TMP_PARENT}/ptr-copy"
+
+    rm "${ptr}"
+    ln -s "${TMP_PARENT}/ptr-copy" "${ptr}"
+    run oc_wt regen ro-ptrkind
+    assert_failure
+    assert_output --partial "is not a regular file"
+
+    rm "${ptr}"
+    mkdir "${ptr}"
+    run oc_wt regen ro-ptrkind
+    assert_failure
+    assert_output --partial "is not a regular file"
+}
+
+@test "git_ro: regen refuses an unparseable or unresolvable worktree .git pointer" {
+    oc_wt add ro-ptrbad -b --env easy >/dev/null
+    local ptr="${TMP_PARENT}/openemr-wt-ro-ptrbad/.git"
+
+    printf 'not a pointer\n' > "${ptr}"
+    run oc_wt regen ro-ptrbad
+    assert_failure
+    assert_output --partial "Cannot parse worktree .git pointer"
+
+    printf 'gitdir: %s\n' "${TMP_PARENT}/does-not-exist/a/b" > "${ptr}"
+    run oc_wt regen ro-ptrbad
+    assert_failure
+    assert_output --partial "Cannot resolve worktree git dir"
+}
+
+@test "git_ro: regen refuses a worktree .git pointer nested below .git/worktrees/<dir>/" {
+    oc_wt add ro-ptrdeep -b --env easy >/dev/null
+    local deep="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-ptrdeep/nested"
+    mkdir -p "${deep}"
+    : > "${deep}/commondir"
+    printf 'gitdir: %s\n' "${deep}" > "${TMP_PARENT}/openemr-wt-ro-ptrdeep/.git"
+
+    run oc_wt regen ro-ptrdeep
+    assert_failure
+    assert_output --partial "is not directly under"
+}
+
+@test "git_ro: a relative worktree .git pointer resolves to the same mounts" {
+    # git >= 2.48 can write relative pointers (worktree.useRelativePaths).
+    oc_wt add ro-rel -b --env easy >/dev/null
+    printf 'gitdir: ../primary/.git/worktrees/openemr-wt-ro-rel\n' > "${TMP_PARENT}/openemr-wt-ro-rel/.git"
+
+    run oc_wt regen ro-rel
+    assert_success
+    run openemr_volumes "$(override_for ro-rel)"
+    assert_success
+    assert_output "$(expected_volumes ro-rel)"
+}
+
+@test "git_ro: regen refuses when the worktree commondir is missing" {
+    oc_wt add ro-nocd -b --env easy >/dev/null
+    rm "${TMP_ROOT}/.git/worktrees/openemr-wt-ro-nocd/commondir"
+
+    run oc_wt regen ro-nocd
+    assert_failure
+    assert_output --partial "Missing worktree commondir"
+}
+
+@test "git_ro: regen refuses when the worktree modules/ is a symlink" {
+    oc_wt add ro-modlink -b --env easy >/dev/null
+    local mod="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-modlink/modules"
+    rm -rf "${mod}"
+    mkdir -p "${TMP_PARENT}/elsewhere-modules"
+    ln -s "${TMP_PARENT}/elsewhere-modules" "${mod}"
+
+    run oc_wt regen ro-modlink
+    assert_failure
+    assert_output --partial "modules' is a symlink"
+}
+
+@test "git_ro: regen stops when the worktree config.worktree can't be created" {
+    [[ "$(id -u)" != "0" ]] || skip "root ignores directory write permission"
+    oc_wt add ro-nocreate -b --env easy >/dev/null
+    local admin="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-nocreate"
+    rm -f "${admin}/config.worktree"
+    chmod a-w "${admin}"
+
+    run oc_wt regen ro-nocreate
+    chmod u+w "${admin}"
+    assert_failure
+    assert_output --partial "Cannot create '"
+    [[ ! -e "${admin}/config.worktree" ]] || fail "config.worktree created despite the failure"
+}
+
+@test "git_ro: set-env emits the same read-only mounts" {
+    oc_wt add ro-setenv -b --env easy >/dev/null
+
+    run oc_wt set-env ro-setenv easy-light
+    assert_success
+    run openemr_volumes "$(override_for ro-setenv)"
+    assert_success
+    assert_output "$(expected_volumes ro-setenv)"
 }
