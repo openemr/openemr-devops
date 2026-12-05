@@ -680,7 +680,14 @@ OVEOF
     #      dir's commondir, modules/ and config.worktree read-only, plus the
     #      worktree's .git pointer file. Docker applies the more specific
     #      mount for each subpath. Deleting or packing refs and gc need a lock
-    #      file in the read-only top of .git, so they only work on the host.
+    #      file (packed-refs.lock) in the read-only top of .git, so they only
+    #      work on the host: in the container, branch -d fails, rebase, merge
+    #      and cherry-pick are host-only, and a commit prints one
+    #      packed-refs.lock error when git cleans up its sequencer refs (the
+    #      commit still lands). GIT_CONFIG_* turns off git's automatic
+    #      maintenance in the container so commits don't also try gc.
+    #      Commits from the host, including prek hooks running in the
+    #      container, are unaffected.
     #   2. Library bind-mount absolute paths (relative paths in the base
     #      compose break when the compose file is loaded from a worktree
     #      checkout that does not match the base compose's own directory).
@@ -706,6 +713,11 @@ services:
     environment:
       HOST_UID: "${host_uid}"
       HOST_GID: "${host_gid}"
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: "maintenance.auto"
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: "gc.auto"
+      GIT_CONFIG_VALUE_1: "0"
     volumes:
       - "${primary_git_real}:${primary_git_real}:ro"
       - "${primary_git_real}/objects:${primary_git_real}/objects:rw"
@@ -2166,6 +2178,7 @@ if [[ $# -eq 0 || "${FIRST_ARG}" = '--help' || "${FIRST_ARG}" = '-h' ]]; then
     echo "  worktree list                      List all worktrees and their running status"
     echo "  worktree regen <branch>            Regenerate override/env files for a worktree"
     echo "                                     Apply them with: worktree down <branch> --keep-volumes, then worktree up <branch>"
+    echo "                                     Run 'git worktree repair|move' or 'git config --worktree' with the stack down, then up again"
     echo "  worktree prune [--dry-run]         Remove state entries whose worktree dir is gone or invalid"
     echo "  wt                                 Alias for worktree"
     echo 'docker-management:'

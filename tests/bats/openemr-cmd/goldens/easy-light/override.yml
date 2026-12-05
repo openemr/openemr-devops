@@ -30,6 +30,11 @@ services:
     environment:
       HOST_UID: "__HOST_UID__"
       HOST_GID: "__HOST_GID__"
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: "maintenance.auto"
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: "gc.auto"
+      GIT_CONFIG_VALUE_1: "0"
     volumes:
       - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:ro"
       - "__TMP_PARENT__/primary/.git/objects:__TMP_PARENT__/primary/.git/objects:rw"

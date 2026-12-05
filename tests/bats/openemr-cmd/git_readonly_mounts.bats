@@ -205,6 +205,20 @@ EOF
     assert_output --partial "/.git/config.worktree' is not empty"
 }
 
+@test "git_ro: turns off git auto maintenance for the openemr container" {
+    oc_wt add ro-maint -b --env easy >/dev/null
+    local override
+    override=$(override_for ro-maint)
+
+    run grep -E 'GIT_CONFIG_(COUNT|KEY|VALUE)' "${override}"
+    assert_success
+    assert_line '      GIT_CONFIG_COUNT: "2"'
+    assert_line '      GIT_CONFIG_KEY_0: "maintenance.auto"'
+    assert_line '      GIT_CONFIG_VALUE_0: "false"'
+    assert_line '      GIT_CONFIG_KEY_1: "gc.auto"'
+    assert_line '      GIT_CONFIG_VALUE_1: "0"'
+}
+
 @test "git_ro: regen refuses when the worktree config.worktree is a symlink" {
     oc_wt add ro-wtcfglink -b --env easy >/dev/null
     local cfg="${TMP_ROOT}/.git/worktrees/openemr-wt-ro-wtcfglink/config.worktree"
