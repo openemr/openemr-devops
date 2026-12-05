@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.55"
+VERSION="1.0.56"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -558,6 +558,85 @@ wt_write_override() {
         || wt_die "Cannot resolve primary .git: '${primary_root_real}/.git'"
     [[ -d "${primary_git_real}" ]] || wt_die "Primary .git is not a directory: '${primary_git_real}'"
 
+    # The primary .git is mounted read-only, so code running in the container
+    # can't change what the host's git runs or reads: hooks/, config,
+    # config.worktree, modules/, info/, and the other worktrees' admin dirs.
+    # Only what git needs to commit is writable again: objects/, refs/,
+    # logs/, and this worktree's own admin dir. Protected paths are covered
+    # by the read-only base mount rather than by mounts of their own, because
+    # Linux drops a bind mount from running containers when the host replaces
+    # the file or directory it sits on, and git replaces config (write to
+    # config.lock, then rename) on every 'git config' write.
+    local sub
+    for sub in objects refs logs reftable; do
+        [[ -L "${primary_git_real}/${sub}" ]] && wt_die "Refusing: '${primary_git_real}/${sub}' is a symlink"
+    done
+    # Repos on the reftable ref backend keep refs in reftable/ instead.
+    local primary_git_reftable=""
+    [[ -d "${primary_git_real}/reftable" ]] && primary_git_reftable="${primary_git_real}/reftable"
+    [[ -d "${primary_git_real}/objects" && -d "${primary_git_real}/refs" ]] \
+        || wt_die "Primary .git is missing objects/ or refs/: '${primary_git_real}'"
+    # Create logs/ as the current user if absent; otherwise docker would
+    # create the bind-mount source as root.
+    mkdir -p "${primary_git_real}/logs"
+
+    # This worktree's admin dir, from its .git pointer file
+    # ('gitdir: <path>', absolute or relative to the worktree).
+    [[ -f "${dir}/.git" && ! -L "${dir}/.git" ]] || wt_die "Worktree .git is not a regular file: '${dir}/.git'"
+    local wt_gitdir_line wt_gitdir wt_admin_real
+    IFS= read -r wt_gitdir_line < "${dir}/.git" || true
+    wt_gitdir=${wt_gitdir_line#gitdir: }
+    [[ "${wt_gitdir}" != "${wt_gitdir_line}" && -n "${wt_gitdir}" ]] \
+        || wt_die "Cannot parse worktree .git pointer: '${dir}/.git'"
+    [[ "${wt_gitdir}" == /* ]] || wt_gitdir="${dir}/${wt_gitdir}"
+    wt_admin_real=$("${OE_REALPATH_E[@]}" "${wt_gitdir}") \
+        || wt_die "Cannot resolve worktree git dir: '${wt_gitdir}'"
+    if [[ "${wt_admin_real}" != "${primary_git_real}/worktrees/"* || "${wt_admin_real}" == "${primary_git_real}/worktrees/"*/* ]]; then
+        wt_die "Refusing: worktree git dir '${wt_admin_real}' is not directly under '${primary_git_real}/worktrees/'"
+    fi
+    [[ -L "${wt_admin_real}/commondir" ]] && wt_die "Refusing: '${wt_admin_real}/commondir' is a symlink"
+    [[ -f "${wt_admin_real}/commondir" ]] || wt_die "Missing worktree commondir: '${wt_admin_real}/commondir'"
+
+    # Submodules initialized in a linked worktree keep their git dirs under
+    # the worktree's admin dir (worktrees/<x>/modules/), not the common
+    # modules/, so that subtree is mounted read-only too.
+    [[ -L "${wt_admin_real}/modules" ]] && wt_die "Refusing: '${wt_admin_real}/modules' is a symlink"
+    mkdir -p "${wt_admin_real}/modules"
+
+    # With extensions.worktreeConfig on, git also reads config.worktree in
+    # each worktree admin dir (the primary's is under the read-only base).
+    # Mount this worktree's read-only whether or not the extension is on
+    # (creating it empty if absent), so a file written from the container
+    # can't take effect if the extension is turned on later. Git ignores it
+    # while it is off. openemr-cmd only ever creates it empty, so point out
+    # one with content to check. commondir, modules/ and config.worktree are
+    # single mounts inside the writable admin dir, so a host command that
+    # replaces one makes it writable in a running stack until the stack is
+    # recreated (down, then up). Those commands are raw 'git worktree
+    # repair|move', which openemr-cmd users shouldn't run anyway (use
+    # worktree remove + add), and 'git config --worktree', which needs
+    # extensions.worktreeConfig; run it with the stack down.
+    # Only users with the extension on can run 'git config --worktree', so
+    # show them the stack-down rule here. 'git config --file' only parses.
+    if [[ "$(git config --file "${primary_git_real}/config" --bool extensions.worktreeConfig 2>/dev/null || true)" == "true" ]]; then
+        echo "note: extensions.worktreeConfig is on; run 'git config --worktree' for this worktree only with its stack down, then up again" >&2
+    fi
+    # The primary's config.worktree needs no mount, but a stack from before
+    # the read-only base could have written one; point it out too.
+    local primary_wt_config="${primary_git_real}/config.worktree"
+    if [[ -s "${primary_wt_config}" ]]; then
+        echo "warning: '${primary_wt_config}' is not empty; check its contents (git config --file '${primary_wt_config}' --list)" >&2
+    fi
+    local wt_config="${wt_admin_real}/config.worktree"
+    [[ -L "${wt_config}" ]] && wt_die "Refusing: '${wt_config}' is a symlink"
+    if [[ -s "${wt_config}" ]]; then
+        echo "warning: '${wt_config}' is not empty; check its contents (git config --file '${wt_config}' --list)" >&2
+    elif [[ ! -e "${wt_config}" ]]; then
+        # noclobber: fail rather than follow anything created at the path
+        # since the checks above.
+        (set -C; : > "${wt_config}") 2>/dev/null || wt_die "Cannot create '${wt_config}' (or something appeared there after the checks above)"
+    fi
+
     local override_file="${dir}/${compose_subdir}/docker-compose.override.yml"
 
     # Header + core volumes (all envs)
@@ -604,9 +683,20 @@ OVEOF
     #   1. The primary repo's .git directory bind-mounted at the same absolute
     #      host path inside the container, so the worktree's .git pointer file
     #      resolves and host-installed git tooling (husky, lint-staged, prek,
-    #      etc.) sees a valid repo. Mounted RW because git writes refs,
-    #      indexes, packed objects, and the worktree-specific state in
-    #      <primary>/.git/worktrees/<slug>/.
+    #      etc.) sees a valid repo. Mounted read-only; objects/, refs/, logs/
+    #      and this worktree's admin dir (<primary>/.git/worktrees/<dir>/) are
+    #      writable again so in-container git can commit, with that admin
+    #      dir's commondir, modules/ and config.worktree read-only, plus the
+    #      worktree's .git pointer file. Docker applies the more specific
+    #      mount for each subpath. Deleting or packing refs and gc need a lock
+    #      file (packed-refs.lock) in the read-only top of .git, so they only
+    #      work on the host: in the container, branch -d fails, rebase, merge
+    #      and cherry-pick are host-only, and a commit prints one
+    #      packed-refs.lock error when git cleans up its sequencer refs (the
+    #      commit still lands). GIT_CONFIG_* turns off git's automatic
+    #      maintenance in the container so commits don't also try gc.
+    #      Commits from the host, including prek hooks running in the
+    #      container, are unaffected.
     #   2. Library bind-mount absolute paths (relative paths in the base
     #      compose break when the compose file is loaded from a worktree
     #      checkout that does not match the base compose's own directory).
@@ -632,8 +722,28 @@ services:
     environment:
       HOST_UID: "${host_uid}"
       HOST_GID: "${host_gid}"
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: "maintenance.auto"
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: "gc.auto"
+      GIT_CONFIG_VALUE_1: "0"
     volumes:
-      - "${primary_git_real}:${primary_git_real}:rw"
+      - "${primary_git_real}:${primary_git_real}:ro"
+      - "${primary_git_real}/objects:${primary_git_real}/objects:rw"
+      - "${primary_git_real}/refs:${primary_git_real}/refs:rw"
+      - "${primary_git_real}/logs:${primary_git_real}/logs:rw"
+OVEOF
+    if [[ -n "${primary_git_reftable}" ]]; then
+        cat >> "${override_file}" <<OVEOF
+      - "${primary_git_reftable}:${primary_git_reftable}:rw"
+OVEOF
+    fi
+    cat >> "${override_file}" <<OVEOF
+      - "${wt_admin_real}:${wt_admin_real}:rw"
+      - "${wt_admin_real}/commondir:${wt_admin_real}/commondir:ro"
+      - "${wt_admin_real}/modules:${wt_admin_real}/modules:ro"
+      - "${wt_admin_real}/config.worktree:${wt_admin_real}/config.worktree:ro"
+      - "${wt_root_real}/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 OVEOF
 
     # easy-redis: php.ini is mounted directly into the openemr container.
@@ -1449,7 +1559,7 @@ cmd_worktree() {
             echo "  set-env <branch> <env>    Switch a worktree's env (easy|easy-light|easy-redis); stack must be down first"
             echo "  exec <branch> <cmd> [args...]   Run an openemr-cmd command against the worktree's openemr container"
             echo "  list                      List all worktrees and status"
-            echo "  regen <branch>            Regenerate override/env files"
+            echo "  regen <branch>            Regenerate override/env files (apply with: down <branch> --keep-volumes, then up <branch>)"
             echo "  prune [--dry-run]         Remove state entries whose worktree dir is gone or invalid"
             echo "  wt                        Alias for worktree"
             exit 1
@@ -2076,6 +2186,7 @@ if [[ $# -eq 0 || "${FIRST_ARG}" = '--help' || "${FIRST_ARG}" = '-h' ]]; then
     echo "  worktree exec <branch> <cmd> [args...]   Run an openemr-cmd command against the worktree's openemr container"
     echo "  worktree list                      List all worktrees and their running status"
     echo "  worktree regen <branch>            Regenerate override/env files for a worktree"
+    echo "                                     Apply them with: worktree down <branch> --keep-volumes, then worktree up <branch>"
     echo "  worktree prune [--dry-run]         Remove state entries whose worktree dir is gone or invalid"
     echo "  wt                                 Alias for worktree"
     echo 'docker-management:'
