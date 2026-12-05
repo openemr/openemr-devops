@@ -611,8 +611,11 @@ wt_write_override() {
     # while it is off. openemr-cmd only ever creates it empty, so point out
     # one with content to check. commondir, modules/ and config.worktree are
     # single mounts inside the writable admin dir, so a host command that
-    # replaces one (git worktree repair or move, git config --worktree)
-    # makes it writable in a running stack until the stack is recreated.
+    # replaces one makes it writable in a running stack until the stack is
+    # recreated (down, then up). Those commands are raw 'git worktree
+    # repair|move', which openemr-cmd users shouldn't run anyway (use
+    # worktree remove + add), and 'git config --worktree', which needs
+    # extensions.worktreeConfig; run it with the stack down.
     # The primary's config.worktree needs no mount, but a stack from before
     # the read-only base could have written one; point it out too.
     local primary_wt_config="${primary_git_real}/config.worktree"
@@ -2179,7 +2182,6 @@ if [[ $# -eq 0 || "${FIRST_ARG}" = '--help' || "${FIRST_ARG}" = '-h' ]]; then
     echo "  worktree list                      List all worktrees and their running status"
     echo "  worktree regen <branch>            Regenerate override/env files for a worktree"
     echo "                                     Apply them with: worktree down <branch> --keep-volumes, then worktree up <branch>"
-    echo "                                     Run 'git worktree repair|move' or 'git config --worktree' with the stack down, then up again"
     echo "  worktree prune [--dry-run]         Remove state entries whose worktree dir is gone or invalid"
     echo "  wt                                 Alias for worktree"
     echo 'docker-management:'
