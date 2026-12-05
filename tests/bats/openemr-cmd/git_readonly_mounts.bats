@@ -188,6 +188,18 @@ EOF
     assert_line "      - \"${admin}/config.worktree:${admin}/config.worktree:ro\""
 }
 
+@test "git_ro: notes the stack-down rule only when extensions.worktreeConfig is on" {
+    oc_wt add ro-noteoff -b --env easy >/dev/null
+    run oc_wt regen ro-noteoff
+    assert_success
+    refute_output --partial "extensions.worktreeConfig is on"
+
+    git -C "${TMP_ROOT}" config extensions.worktreeConfig true
+    run oc_wt regen ro-noteoff
+    assert_success
+    assert_output --partial "extensions.worktreeConfig is on; run 'git config --worktree' for this worktree only with its stack down"
+}
+
 @test "git_ro: worktree config.worktree created and mounted read-only when extensions.worktreeConfig is off" {
     oc_wt add ro-nowtcfg -b --env easy >/dev/null
     local admin="${GIT_REAL}/worktrees/openemr-wt-ro-nowtcfg"

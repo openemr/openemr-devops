@@ -616,6 +616,11 @@ wt_write_override() {
     # repair|move', which openemr-cmd users shouldn't run anyway (use
     # worktree remove + add), and 'git config --worktree', which needs
     # extensions.worktreeConfig; run it with the stack down.
+    # Only users with the extension on can run 'git config --worktree', so
+    # show them the stack-down rule here. 'git config --file' only parses.
+    if [[ "$(git config --file "${primary_git_real}/config" --bool extensions.worktreeConfig 2>/dev/null || true)" == "true" ]]; then
+        echo "note: extensions.worktreeConfig is on; run 'git config --worktree' for this worktree only with its stack down, then up again" >&2
+    fi
     # The primary's config.worktree needs no mount, but a stack from before
     # the read-only base could have written one; point it out too.
     local primary_wt_config="${primary_git_real}/config.worktree"
