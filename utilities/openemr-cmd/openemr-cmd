@@ -2751,7 +2751,13 @@ case "${FIRST_ARG}" in
                             # runs, then open the repo dirs pre-commit made
                             # with mkdtemp (mode 700) so that hooks dropped to
                             # apache can run the tools in their environments.
-                            pre-commit install-hooks --config "${cfg}" || exit $?
+                            # Preparation is best-effort: it reads the default
+                            # config and installs every hook, so a broken
+                            # default or an unrelated hook must not stop a run
+                            # that passes its own --config or selects hooks.
+                            # pre-commit run installs what it needs itself.
+                            pre-commit install-hooks --config "${cfg}" \
+                                || echo "prek: could not prepare every hook environment; running anyway" >&2
                             find "${PRE_COMMIT_HOME}" -mindepth 1 -maxdepth 1 -type d -name "repo*" \
                                 -exec chmod go+rx {} +
                             pre-commit "$subcmd" --config "${cfg}" "$@"

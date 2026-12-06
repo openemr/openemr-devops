@@ -142,6 +142,15 @@ oc_run() {
         || { cat "${STUB_DIR}/docker.log"; fail "inline script missing the chmod of the repo dirs"; }
 }
 
+@test "prek dispatch: a failed up-front install-hooks does not stop the run" {
+    # install-hooks reads the default config and installs every hook, so it
+    # must not abort a run that passes its own --config or selects hooks.
+    run oc_run prek run
+    assert_success
+    grep -Fq '|| echo "prek: could not prepare every hook environment; running anyway" >&2' "${STUB_DIR}/docker.log" \
+        || { cat "${STUB_DIR}/docker.log"; fail "up-front install-hooks failure should warn, not exit"; }
+}
+
 @test "prek dispatch: inline script handles run + install-hooks vs the pass-through default" {
     # The script's case body should mention 'run' and 'install-hooks'
     # explicitly (the substitution subjects) AND `exec pre-commit "$@"`
