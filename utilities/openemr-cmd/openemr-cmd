@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.55"
+VERSION="1.0.56"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -2664,6 +2664,16 @@ case "${FIRST_ARG}" in
         # and is literally 'su-exec apache "$@"' — but prek hook entries are
         # command strings, not shell functions, so we inline the same
         # su-exec apache prefix directly.
+        #
+        # A hook dropped to apache must also be able to run the tools in its
+        # own environment (sql-lint runs sqruff, installed through
+        # language: python). pre-commit runs as root and would put those
+        # environments under /root/.cache/pre-commit, and /root is mode 700;
+        # each environment's repo dir is also mode 700, because pre-commit
+        # makes it with mkdtemp. So the script sets PRE_COMMIT_HOME to
+        # /var/cache/pre-commit, installs the environments before running
+        # anything, and opens the repo dirs to read and traverse. Root still
+        # owns everything, so apache cannot change the environments.
         # See wt_resolve_container_from_cwd for the tab-separated
         # output contract. Capture into a here-string first (rather
         # than process-substituting the function call directly into
@@ -2708,6 +2718,8 @@ case "${FIRST_ARG}" in
         fi
         docker exec -w /var/www/localhost/htdocs/openemr -i "${prek_target_id}" \
             sh -c '
+                # Keep hook environments where apache-run hooks can reach them.
+                export PRE_COMMIT_HOME=/var/cache/pre-commit
                 # Substitute actionlint-docker -> actionlint-system, and drop
                 # any `php bin/console` hook entry to apache via su-exec, ONLY
                 # for the subcommands that actually consume
@@ -2735,6 +2747,19 @@ case "${FIRST_ARG}" in
                                 -e "s|entry: php bin/console |entry: su-exec apache php bin/console |g" \
                                 .pre-commit-config.yaml > "${cfg}"
                             subcmd="$1"; shift
+                            # Install every hook environment before any hook
+                            # runs, then open the repo dirs pre-commit made
+                            # with mkdtemp (mode 700) so that hooks dropped to
+                            # apache can run the tools in their environments.
+                            # Preparation is best-effort: it reads the default
+                            # config and installs every hook, so a broken
+                            # default or an unrelated hook must not stop a run
+                            # that passes its own --config or selects hooks.
+                            # pre-commit run installs what it needs itself.
+                            pre-commit install-hooks --config "${cfg}" \
+                                || echo "prek: could not prepare every hook environment; running anyway" >&2
+                            find "${PRE_COMMIT_HOME}" -mindepth 1 -maxdepth 1 -type d -name "repo*" \
+                                -exec chmod go+rx {} +
                             pre-commit "$subcmd" --config "${cfg}" "$@"
                         else
                             exec pre-commit "$@"
