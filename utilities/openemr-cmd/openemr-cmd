@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.56"
+VERSION="1.0.57"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -2655,25 +2655,43 @@ case "${FIRST_ARG}" in
         # invocation of pre-commit/prek is unaffected; it reads the unmodified
         # .pre-commit-config.yaml as before.
         #
-        # Same copy drops 'php bin/console' hook entries to the apache user.
-        # bin/console has RootCliGuard::assertNotRoot(), which fatals as root
-        # (our docker exec runs as root by default). Host invocation runs as
-        # the developer's uid, which is not root and passes the guard — no
-        # rewrite needed there. The in-container 'run_php_as_apache' helper
-        # in /root/devtoolsLibrary.source is the canonical wrapper for this
-        # and is literally 'su-exec apache "$@"' — but prek hook entries are
-        # command strings, not shell functions, so we inline the same
-        # su-exec apache prefix directly.
+        # The hooks run as apache, not root. Run as root, they left
+        # root-owned files in the bind-mounted checkout and its caches
+        # (fixer output, tmp-phpstan, /tmp/rector) that the host user
+        # could not change. apache adopts the host user's uid through
+        # HOST_UID, so what the hooks write stays host-owned, and
+        # 'php bin/console' hooks pass RootCliGuard::assertNotRoot()
+        # without a rewrite. This matches the flex devtools, which run
+        # their tools as apache since openemr/openemr#15886.
         #
-        # A hook dropped to apache must also be able to run the tools in its
-        # own environment (sql-lint runs sqruff, installed through
-        # language: python). pre-commit runs as root and would put those
-        # environments under /root/.cache/pre-commit, and /root is mode 700;
-        # each environment's repo dir is also mode 700, because pre-commit
-        # makes it with mkdtemp. So the script sets PRE_COMMIT_HOME to
-        # /var/cache/pre-commit, installs the environments before running
-        # anything, and opens the repo dirs to read and traverse. Root still
-        # owns everything, so apache cannot change the environments.
+        # docker exec starts as root, so a short root step comes first
+        # (PREK_ROOT_SCRIPT below):
+        #   1. It creates /var/cache/devtools-apache-home and gives it to
+        #      apache. su-exec sets HOME to apache's passwd home, /var/www,
+        #      which root owns, so the hooks need a HOME they can write to
+        #      (hook environments, composer and npm caches). It is the same
+        #      HOME the flex devtools use. The hook environments live under
+        #      it, in .cache/pre-commit. The first run after upgrading
+        #      installs them there once; the old root-owned environments in
+        #      /var/cache/pre-commit are left alone and only the fallback
+        #      below still uses them.
+        #   2. It hands tmp-phpstan and /tmp/rector back to apache when
+        #      either holds a root-owned file. Older flex images still run
+        #      devtools (phpstan, rector) as root and share these caches
+        #      with the hooks. find stops at the first root-owned file, so
+        #      the check is cheap when nothing needs repair. If the scan or
+        #      the chown fails, the hooks do not run.
+        #   3. It checks that apache can write the checkout and its git
+        #      dirs, which pre-commit needs to stash unstaged changes. On an
+        #      openemr image that predates HOST_UID support, apache keeps
+        #      uid 1000 and may not own the host's checkout. Then the hooks
+        #      run as root, as before, with a notice: PRE_COMMIT_HOME stays
+        #      /var/cache/pre-commit, 'php bin/console' entries are dropped
+        #      to apache with su-exec, and the hook environments are
+        #      installed up front and opened to apache so those hooks can
+        #      run their tools (sql-lint runs sqruff from its environment).
+        # Then it runs the hook script (PREK_HOOK_SCRIPT) as apache with
+        # su-exec, or as root in the fallback.
         # See wt_resolve_container_from_cwd for the tab-separated
         # output contract. Capture into a here-string first (rather
         # than process-substituting the function call directly into
@@ -2716,37 +2734,79 @@ case "${FIRST_ARG}" in
             echo "Error: no running openemr container found. Start the stack first ('openemr-cmd up' or 'openemr-cmd worktree up <branch>')." >&2
             exit 1
         fi
-        docker exec -w /var/www/localhost/htdocs/openemr -i "${prek_target_id}" \
-            sh -c '
-                # Keep hook environments where apache-run hooks can reach them.
-                export PRE_COMMIT_HOME=/var/cache/pre-commit
-                # Substitute actionlint-docker -> actionlint-system, and drop
-                # any `php bin/console` hook entry to apache via su-exec, ONLY
-                # for the subcommands that actually consume
-                # .pre-commit-config.yaml to execute hooks: run + install-hooks.
-                # For everything else (--version, --help, autoupdate, clean,
-                # sample-config, etc.) pass through without touching the config
-                # -- those either do not read the config at all, or modify it
-                # in place (where operating on a temp copy would be wrong).
-                #
-                # In Python pre-commit, --config is a *per-subcommand* option
-                # (e.g. `pre-commit run --config FILE`), NOT a top-level one.
-                # So the --config flag must come AFTER the subcommand name.
-                case "$1" in
-                    run|install-hooks)
-                        if [ -f .pre-commit-config.yaml ]; then
-                            # mktemp for the substituted config: a fixed /tmp
-                            # path would race if two prek invocations run
-                            # concurrently in the same container. Template
-                            # ends in XXXXXX with no suffix -- BusyBox mktemp
-                            # (Alpine) requires the X-group at the end.
-                            cfg=$(mktemp /tmp/openemr-cmd-pre-commit-config.XXXXXX) \
-                                || { echo "prek: failed to create temp config" >&2 ; exit 1 ; }
-                            trap "rm -f \"${cfg}\"" EXIT INT TERM
+        # Both scripts are POSIX sh for the container's BusyBox. The root
+        # script gets the hook script as $1 and the pre-commit args after it.
+        # shellcheck disable=SC2016 # expanded in the container, not here
+        PREK_ROOT_SCRIPT='
+            hook_script=$1
+            shift
+            home=/var/cache/devtools-apache-home
+            if ! { mkdir -p "${home}" && chown apache:apache "${home}" ; } ; then
+                echo "prek: could not prepare ${home} for apache" >&2
+                exit 1
+            fi
+            for cache in /var/www/localhost/htdocs/openemr/tmp-phpstan /tmp/rector ; do
+                [ -d "${cache}" ] || continue
+                # A failed scan is not proof the cache is clean, so stop.
+                if ! root_owned=$(find "${cache}" -user root -print -quit) ; then
+                    echo "prek: could not scan ${cache} for root-owned files" >&2
+                    exit 1
+                fi
+                if [ -n "${root_owned}" ] && ! chown -R apache:apache "${cache}" ; then
+                    echo "prek: could not hand ${cache} back to apache" >&2
+                    exit 1
+                fi
+            done
+            git_dir=$(git rev-parse --git-dir 2>/dev/null) || git_dir=.
+            git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || git_common_dir=.
+            if su-exec apache test -w . \
+                && su-exec apache test -w "${git_dir}" \
+                && su-exec apache test -w "${git_common_dir}" ; then
+                exec su-exec apache env HOME="${home}" \
+                    PRE_COMMIT_HOME="${home}/.cache/pre-commit" \
+                    sh -c "${hook_script}" sh "$@"
+            fi
+            echo "prek: apache cannot write this checkout or its git dir, so the hooks run as root." >&2
+            echo "prek: The openemr image may predate HOST_UID support; pull a current image." >&2
+            export PRE_COMMIT_HOME=/var/cache/pre-commit
+            exec sh -c "${hook_script}" sh "$@"
+        '
+        # Substitute actionlint-docker -> actionlint-system ONLY for the
+        # subcommands that actually consume .pre-commit-config.yaml to
+        # execute hooks: run + install-hooks. For everything else
+        # (--version, --help, autoupdate, clean, sample-config, etc.) pass
+        # through without touching the config -- those either do not read
+        # the config at all, or modify it in place (where operating on a
+        # temp copy would be wrong).
+        #
+        # In Python pre-commit, --config is a *per-subcommand* option
+        # (e.g. `pre-commit run --config FILE`), NOT a top-level one.
+        # So the --config flag must come AFTER the subcommand name.
+        #
+        # Running as root means the fallback above: the copy also drops
+        # `php bin/console` hook entries to apache via su-exec, and the hook
+        # environments are installed first and opened to apache.
+        # shellcheck disable=SC2016 # expanded in the container, not here
+        PREK_HOOK_SCRIPT='
+            case "$1" in
+                run|install-hooks)
+                    if [ -f .pre-commit-config.yaml ]; then
+                        # mktemp for the substituted config: a fixed /tmp
+                        # path would race if two prek invocations run
+                        # concurrently in the same container. Template
+                        # ends in XXXXXX with no suffix -- BusyBox mktemp
+                        # (Alpine) requires the X-group at the end.
+                        cfg=$(mktemp /tmp/openemr-cmd-pre-commit-config.XXXXXX) \
+                            || { echo "prek: failed to create temp config" >&2 ; exit 1 ; }
+                        trap "rm -f \"${cfg}\"" EXIT INT TERM
+                        subcmd="$1"; shift
+                        if [ "$(id -u)" != 0 ]; then
+                            sed -e "s/actionlint-docker/actionlint-system/g" \
+                                .pre-commit-config.yaml > "${cfg}"
+                        else
                             sed -e "s/actionlint-docker/actionlint-system/g" \
                                 -e "s|entry: php bin/console |entry: su-exec apache php bin/console |g" \
                                 .pre-commit-config.yaml > "${cfg}"
-                            subcmd="$1"; shift
                             # Install every hook environment before any hook
                             # runs, then open the repo dirs pre-commit made
                             # with mkdtemp (mode 700) so that hooks dropped to
@@ -2760,16 +2820,19 @@ case "${FIRST_ARG}" in
                                 || echo "prek: could not prepare every hook environment; running anyway" >&2
                             find "${PRE_COMMIT_HOME}" -mindepth 1 -maxdepth 1 -type d -name "repo*" \
                                 -exec chmod go+rx {} +
-                            pre-commit "$subcmd" --config "${cfg}" "$@"
-                        else
-                            exec pre-commit "$@"
                         fi
-                        ;;
-                    *)
+                        pre-commit "${subcmd}" --config "${cfg}" "$@"
+                    else
                         exec pre-commit "$@"
-                        ;;
-                esac
-            ' sh "$@"
+                    fi
+                    ;;
+                *)
+                    exec pre-commit "$@"
+                    ;;
+            esac
+        '
+        docker exec -w /var/www/localhost/htdocs/openemr -i "${prek_target_id}" \
+            sh -c "${PREK_ROOT_SCRIPT}" sh "${PREK_HOOK_SCRIPT}" "$@"
         ;;
     *)
         # Default case: assume it's a devtools command
