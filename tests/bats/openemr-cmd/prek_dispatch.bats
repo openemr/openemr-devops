@@ -120,6 +120,28 @@ oc_run() {
         || { cat "${STUB_DIR}/docker.log"; fail "inline script missing 'entry: su-exec apache php bin/console' replacement"; }
 }
 
+@test "prek dispatch: inline script keeps hook environments out of /root" {
+    # Root installs the hook environments, but bin/console hooks run as
+    # apache, which cannot traverse /root (mode 700). sql-lint runs sqruff
+    # from its own environment, so the environments must live outside /root.
+    run oc_run prek run
+    assert_success
+    grep -Fq "export PRE_COMMIT_HOME=/var/cache/pre-commit" "${STUB_DIR}/docker.log" \
+        || { cat "${STUB_DIR}/docker.log"; fail "inline script missing 'export PRE_COMMIT_HOME=/var/cache/pre-commit'"; }
+}
+
+@test "prek dispatch: inline script opens hook environments to apache before running hooks" {
+    # pre-commit makes each environment's repo dir with mkdtemp (mode 700),
+    # so the script installs the environments first and opens those dirs
+    # before any hook runs.
+    run oc_run prek run
+    assert_success
+    grep -Fq 'pre-commit install-hooks --config "${cfg}"' "${STUB_DIR}/docker.log" \
+        || { cat "${STUB_DIR}/docker.log"; fail "inline script missing the up-front install-hooks"; }
+    grep -Fq -- '-exec chmod go+rx {} +' "${STUB_DIR}/docker.log" \
+        || { cat "${STUB_DIR}/docker.log"; fail "inline script missing the chmod of the repo dirs"; }
+}
+
 @test "prek dispatch: inline script handles run + install-hooks vs the pass-through default" {
     # The script's case body should mention 'run' and 'install-hooks'
     # explicitly (the substitution subjects) AND `exec pre-commit "$@"`
