@@ -152,7 +152,7 @@ spec:
         #   tls (no client certs): change FORCE_DATABASE_X509_CONNECT to FORCE_DATABASE_SSL_CONNECT
         #     and remove mysql cert/key volume mounts below
         #   tcp (no encryption): also remove the env var above and remove mysql ca volume mount below
-        image: openemr/openemr:8.6.0@sha256:6f76b5e18da36a50a5644b1c8b071503c6f653c7e21efcac8c145d4e8a717830
+        image: openemr/openemr:8.6.0@sha256:d669827c220a406d1126686375be2349f5ff6099475b3fd4f15fe441ab207a35
         name: openemr
         ports:
         - containerPort: 80
