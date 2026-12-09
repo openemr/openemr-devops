@@ -22,7 +22,7 @@ spec:
       automountServiceAccountToken: false
       initContainers:
       - name: config
-        image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+        image: redis:8.12.2-alpine@sha256:1393c3a0ca1888254b6129002eec13320610ba7ca96932c8681d2ecf0cfd4740
         command: [ "sh", "-c" ]
         env:
         - name: REDIS_ADMIN_PASSWORD
@@ -186,7 +186,7 @@ spec:
           mountPath: /conf/acl/
       containers:
       - name: redis
-        image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+        image: redis:8.12.2-alpine@sha256:1393c3a0ca1888254b6129002eec13320610ba7ca96932c8681d2ecf0cfd4740
         command: ["redis-server"]
         args: ["/etc/redis/redis.conf"]
         ports:
