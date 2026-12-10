@@ -348,7 +348,7 @@ spec:
           value: "yes"
         - name: FORCE_DATABASE_X509_CONNECT
           value: "1"
-        image: openemr/openemr:8.6.0@sha256:3e30d3f6c2a7d58d722cfb2e1b6330a711c3580a341c3dcc754f2a8b7e0577dc
+        image: openemr/openemr:8.6.0@sha256:1497ac625ff3aba92f143f89a1114d968877f22289a1273b1e18bd00a99cbeca
         name: openemr
         ports:
         - containerPort: 80
