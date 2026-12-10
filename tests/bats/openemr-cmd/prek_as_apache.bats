@@ -9,7 +9,7 @@
 # The docker stub below runs the scripts on the host instead of in a
 # container. It points their container paths at a per-test directory and
 # puts stubs for the container-side commands (su-exec, chown, find, git,
-# id, pre-commit) first on PATH. Each stub logs what it was asked to do to
+# id, stat, pre-commit) first on PATH. Each stub logs what it was asked to do to
 # calls.log. Knobs, as env vars read by the stubs:
 #   ROOT_OWNED         space-separated cache names (tmp-phpstan, rector)
 #                      whose scan finds a root-owned file
@@ -18,6 +18,10 @@
 #   CHOWN_R_RC         exit status of chown -R on a cache
 #   APACHE_WRITE_RC    exit status of `su-exec apache test -w ...`
 #   FAKE_UID           what `id -u` prints (0 in the fallback)
+#   APACHE_UID         what `id -u apache` prints
+#   OWNER_UID          what `stat -c %u .` prints (the checkout's owner)
+#   STAT_RC            exit status of that stat
+#   GIT_FIND_RC        exit status of the git dir repair's find -exec chown
 #   PRECOMMIT_RC       exit status of `pre-commit run`
 #   INSTALL_RC         exit status of `pre-commit install-hooks`
 
@@ -92,6 +96,10 @@ STUB
     cat > "${T}/cstubs/find" <<'STUB'
 #!/bin/sh
 case " $* " in
+    *" -user root -exec "*)
+        echo "find $*" >> "${LOG}"
+        exit "${GIT_FIND_RC:-0}"
+        ;;
     *" -user root "*)
         [ "${FIND_RC:-0}" = 0 ] || exit "${FIND_RC}"
         for name in ${ROOT_OWNED-}; do
@@ -119,7 +127,16 @@ echo .git
 STUB
     cat > "${T}/cstubs/id" <<'STUB'
 #!/bin/sh
-echo "${FAKE_UID:-1000}"
+if [ "$2" = apache ]; then
+    echo "${APACHE_UID:-1000}"
+else
+    echo "${FAKE_UID:-1000}"
+fi
+STUB
+    cat > "${T}/cstubs/stat" <<'STUB'
+#!/bin/sh
+[ "${STAT_RC:-0}" = 0 ] || exit "${STAT_RC}"
+echo "${OWNER_UID:-1000}"
 STUB
     cat > "${T}/cstubs/pre-commit" <<'STUB'
 #!/bin/sh
@@ -146,6 +163,7 @@ oc_run() {
     assert_line "chown apache:apache ${T}/home"
     assert_line "su-exec apache test -w ."
     assert_line "su-exec apache test -w .git"
+    assert_line "find .git -user root -exec chown -h apache:apache {} +"
     assert_line "su-exec apache env HOME=${T}/home PRE_COMMIT_HOME=${T}/home/.cache/pre-commit"
     assert_line --regexp "^pre-commit run --config [^ ]+ --all-files \(HOME=${T}/home PRE_COMMIT_HOME=${T}/home/.cache/pre-commit\)$"
     # No up-front install-hooks, no chmod of the environments: apache owns them.
@@ -223,7 +241,7 @@ oc_run() {
     # which may not own the host's checkout or its git dir.
     APACHE_WRITE_RC=1 FAKE_UID=0 run oc_run prek run
     assert_success
-    assert_output --partial "prek: apache cannot write this checkout or its git dir, so the hooks run as root."
+    assert_output --partial "prek: apache does not own this checkout or cannot write it or its git dir, so the hooks run as root."
     run cat "${LOG}"
     refute_line --partial "su-exec apache env"
     assert_line --regexp "^pre-commit install-hooks --config [^ ]+ \(HOME=.* PRE_COMMIT_HOME=${T}/pre-commit-root\)$"
@@ -248,4 +266,35 @@ oc_run() {
     assert_success
     run cat "${LOG}"
     assert_line "pre-commit run (HOME=${T}/home PRE_COMMIT_HOME=${T}/home/.cache/pre-commit)"
+}
+
+@test "prek fallback: an apache uid that does not own the checkout runs the hooks as root" {
+    # An image that ignores HOST_UID can leave apache at another uid that
+    # still passes the write checks on a group- or world-writable checkout.
+    # Running as that uid would leave files the host user cannot edit.
+    APACHE_UID=1001 FAKE_UID=0 run oc_run prek run
+    assert_success
+    assert_output --partial "prek: apache does not own this checkout or cannot write it or its git dir, so the hooks run as root."
+    run cat "${LOG}"
+    refute_line --partial "su-exec apache test"
+    refute_line --partial "su-exec apache env"
+    refute_line --partial "chown -h"
+    assert_line --regexp "^pre-commit run --config [^ ]+ \(HOME=.* PRE_COMMIT_HOME=${T}/pre-commit-root\)$"
+}
+
+@test "prek fallback: an unreadable checkout owner runs the hooks as root" {
+    STAT_RC=1 FAKE_UID=0 run oc_run prek run
+    assert_success
+    assert_output --partial "so the hooks run as root."
+    run cat "${LOG}"
+    refute_line --partial "su-exec apache env"
+}
+
+@test "prek as apache: root-owned git dir entries that cannot be handed back stop the hooks" {
+    GIT_FIND_RC=1 run oc_run prek run
+    assert_failure
+    assert_output --partial "prek: could not hand root-owned files in .git back to apache"
+    run cat "${LOG}"
+    refute_line --partial "pre-commit"
+    refute_line --partial "su-exec apache env"
 }

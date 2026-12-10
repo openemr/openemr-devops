@@ -2681,8 +2681,11 @@ case "${FIRST_ARG}" in
         #      with the hooks. find stops at the first root-owned file, so
         #      the check is cheap when nothing needs repair. If the scan or
         #      the chown fails, the hooks do not run.
-        #   3. It checks that apache can write the checkout and its git
-        #      dirs, which pre-commit needs to stash unstaged changes. On an
+        #   3. It checks that apache has the uid that owns the checkout
+        #      (so what the hooks write stays host-owned) and can write the
+        #      checkout and its git dirs, which pre-commit needs to stash
+        #      unstaged changes. It then hands any root-owned entries in the
+        #      git dirs, left by older root runs, back to apache. On an
         #      openemr image that predates HOST_UID support, apache keeps
         #      uid 1000 and may not own the host's checkout. Then the hooks
         #      run as root, as before, with a notice: PRE_COMMIT_HOME stays
@@ -2759,14 +2762,28 @@ case "${FIRST_ARG}" in
             done
             git_dir=$(git rev-parse --git-dir 2>/dev/null) || git_dir=.
             git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || git_common_dir=.
-            if su-exec apache test -w . \
+            owner=$(stat -c %u . 2>/dev/null) || owner=
+            apache_uid=$(id -u apache 2>/dev/null) || apache_uid=
+            if [ -n "${owner}" ] && [ "${apache_uid}" = "${owner}" ] \
+                && su-exec apache test -w . \
                 && su-exec apache test -w "${git_dir}" \
                 && su-exec apache test -w "${git_common_dir}" ; then
+                # Older versions ran the hooks as root, and the entrypoint
+                # chown skips .git, so root-owned entries can be left in
+                # the git dirs (an index, an objects/xx dir). A root-owned
+                # objects dir would make git fail to write objects as
+                # apache, so hand those entries back first.
+                for dir in "${git_dir}" "${git_common_dir}" ; do
+                    if ! find "${dir}" -user root -exec chown -h apache:apache {} + ; then
+                        echo "prek: could not hand root-owned files in ${dir} back to apache" >&2
+                        exit 1
+                    fi
+                done
                 exec su-exec apache env HOME="${home}" \
                     PRE_COMMIT_HOME="${home}/.cache/pre-commit" \
                     sh -c "${hook_script}" sh "$@"
             fi
-            echo "prek: apache cannot write this checkout or its git dir, so the hooks run as root." >&2
+            echo "prek: apache does not own this checkout or cannot write it or its git dir, so the hooks run as root." >&2
             echo "prek: The openemr image may predate HOST_UID support; pull a current image." >&2
             export PRE_COMMIT_HOME=/var/cache/pre-commit
             exec sh -c "${hook_script}" sh "$@"
