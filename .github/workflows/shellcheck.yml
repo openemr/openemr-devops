@@ -16,6 +16,7 @@ on:
       - 'packages/standard/cfn/buildstacks.bat'  # ¯\_(ツ)_/¯
       - 'utilities/openemr-cmd/openemr-cmd'
       - 'utilities/openemr-cmd/openemr-cmd-h'
+      - 'utilities/openemr-cmd/openemr-cmd-completion.bash'
       - 'utilities/openemr-env-installer/openemr-env-installer'
       - 'utilities/openemr-env-migrator/openemr-env-migrator'
       - 'utilities/openemr-monitor/monitor-installer'
@@ -36,6 +37,7 @@ on:
       - 'packages/standard/cfn/buildstacks.bat'  # ¯\_(ツ)_/¯
       - 'utilities/openemr-cmd/openemr-cmd'
       - 'utilities/openemr-cmd/openemr-cmd-h'
+      - 'utilities/openemr-cmd/openemr-cmd-completion.bash'
       - 'utilities/openemr-env-installer/openemr-env-installer'
       - 'utilities/openemr-env-migrator/openemr-env-migrator'
       - 'utilities/openemr-monitor/monitor-installer'
@@ -75,6 +77,7 @@ jobs:
             packages/standard/cfn/buildstacks.bat
             utilities/openemr-cmd/openemr-cmd
             utilities/openemr-cmd/openemr-cmd-h
+            utilities/openemr-cmd/openemr-cmd-completion.bash
             utilities/openemr-env-installer/openemr-env-installer
             utilities/openemr-env-migrator/openemr-env-migrator
             utilities/openemr-monitor/monitor-installer
@@ -111,6 +114,7 @@ jobs:
               packages/standard/cfn/buildstacks.bat
               utilities/openemr-cmd/openemr-cmd
               utilities/openemr-cmd/openemr-cmd-h
+              utilities/openemr-cmd/openemr-cmd-completion.bash
               utilities/openemr-env-installer/openemr-env-installer
               utilities/openemr-env-migrator/openemr-env-migrator
               utilities/openemr-monitor/monitor-installer
