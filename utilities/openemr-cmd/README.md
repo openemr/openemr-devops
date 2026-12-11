@@ -62,3 +62,32 @@ test-management:
   ct, controllers-test               To run controllers testing
   ctt, common-test                   To run common testing
 ```
+
+## Bash Tab completion
+
+After installing or updating `openemr-cmd` using the steps above, download and
+load completion:
+
+```bash
+curl -fL https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-cmd/openemr-cmd-completion.bash -o ~/bin/openemr-cmd-completion.bash
+source ~/bin/openemr-cmd-completion.bash
+```
+
+For future Bash sessions, add this line once to `~/.bashrc`:
+
+```bash
+source ~/bin/openemr-cmd-completion.bash
+```
+
+Use `~/.local/bin` instead of `~/bin` if that is where you installed the scripts.
+No extra completion package is required.
+
+Press Tab to complete a unique match, or Tab twice to list matches. For example,
+`openemr-cmd dev-` followed by two Tabs displays:
+
+```text
+dev-reset                   To reset OpenEMR only
+dev-install                 To install OpenEMR (reset needs to be run prior)
+dev-reset-install           To reset and reinstall OpenEMR
+dev-reset-install-demodata  To reset and reinstall OpenEMR with demo data
+```
