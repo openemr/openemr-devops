@@ -235,6 +235,17 @@ jobs:
               " openemr
           '
 
+      # OpenEMR images from 8.7.0 on, and every master-built image, ship
+      # what the release tarball ships: no tests/, tools/ or phpunit*.xml
+      # (openemr/openemr#16264). Copy them in from the source ref the image
+      # records in its revision label, so the suites below test exactly the
+      # code the image runs.
+      - name: Install OpenEMR test files
+        timeout-minutes: 3
+        env:
+          POD: ${{ steps.openemr-pod.outputs.pod }}
+        run: bash tests/kubernetes/install-openemr-test-files.sh "${POD}"
+
       - name: Install dev dependencies (atop LUKS)
         timeout-minutes: 5
         run: |
