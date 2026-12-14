@@ -30,8 +30,21 @@ services:
     environment:
       HOST_UID: "__HOST_UID__"
       HOST_GID: "__HOST_GID__"
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: "maintenance.auto"
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: "gc.auto"
+      GIT_CONFIG_VALUE_1: "0"
     volumes:
-      - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:rw"
+      - "__TMP_PARENT__/primary/.git:__TMP_PARENT__/primary/.git:ro"
+      - "__TMP_PARENT__/primary/.git/objects:__TMP_PARENT__/primary/.git/objects:rw"
+      - "__TMP_PARENT__/primary/.git/refs:__TMP_PARENT__/primary/.git/refs:rw"
+      - "__TMP_PARENT__/primary/.git/logs:__TMP_PARENT__/primary/.git/logs:rw"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light:rw"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/commondir:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/commondir:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/modules:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/modules:ro"
+      - "__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/config.worktree:__TMP_PARENT__/primary/.git/worktrees/openemr-wt-golden-easy-light/config.worktree:ro"
+      - "__TMP_PARENT__/openemr-wt-golden-easy-light/.git:/var/www/localhost/htdocs/openemr/.git:ro"
 
   mysql:
     volumes:

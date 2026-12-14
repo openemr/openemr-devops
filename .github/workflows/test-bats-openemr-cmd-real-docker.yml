@@ -7,7 +7,10 @@ name: openemr-cmd e2e (real docker)
 #     worktree — add → exec → set-env refusal → down/up restart →
 #     list status → regen → set-env env-switch (easy → easy-light) →
 #     remove. Covers all the user-facing worktree
-#     operations against a real running stack.
+#     operations against a real running stack. Also runs
+#     tests/openemr-cmd-e2e/check-ro-git-mounts.sh (after the first up
+#     and again after the env switch) to check the read-only git mounts:
+#     in-container commit works, writes to git control files fail.
 #   - worktree-multi-concurrent-e2e: four stacks side-by-side — three
 #     worktrees on three distinct envs (easy / easy-light / easy-redis,
 #     ports 8301/02/03) plus one non-worktree base-repo stack on the
@@ -15,7 +18,10 @@ name: openemr-cmd e2e (real docker)
 #     exec cross-talk, HOST_UID adoption working in both modes
 #     simultaneously, and that the worktree and non-worktree paths
 #     coexist under concurrent load. Also gives easy-redis its only
-#     e2e coverage in this workflow.
+#     e2e coverage in this workflow. Runs the read-only git mount check
+#     in each worktree stack (each can't write the others' git admin
+#     dirs), then commits from all three stacks at once into the shared
+#     primary .git and checks every commit landed and fsck is clean.
 #   - nonworktree-lifecycle-e2e: the plain `openemr-cmd up` / `down`
 #     path against the standard openemr/docker/development-easy stack
 #     (no worktree). Confirms top-level lifecycle, container auto-
@@ -66,12 +72,14 @@ on:
       - '.github/workflows/test-bats-openemr-cmd-real-docker.yml'
       - 'utilities/openemr-cmd/openemr-cmd'
       - 'utilities/openemr-cmd/openemr-cmd-h'
+      - 'tests/openemr-cmd-e2e/**'
   pull_request:
     branches: [master]
     paths:
       - '.github/workflows/test-bats-openemr-cmd-real-docker.yml'
       - 'utilities/openemr-cmd/openemr-cmd'
       - 'utilities/openemr-cmd/openemr-cmd-h'
+      - 'tests/openemr-cmd-e2e/**'
   # Daily run on the default branch to catch upstream drift that the
   # path-filtered push/pull_request triggers miss:
   #   - openemr/openemr master rewrites the /root/devtools interface
@@ -226,6 +234,19 @@ jobs:
               echo "FAIL: exec stdout did not contain the sentinel"
               exit 1
           fi
+
+      - name: "Read-only git mounts: in-container commit works, git control files are read-only"
+        run: |
+          # wt_write_override layers read-only mounts (hooks/, config,
+          # worktrees/, commondir, modules/, config.worktree, the .git
+          # pointer) over the read-write primary .git. The script checks
+          # docker's mount flags, commits from inside the container,
+          # confirms writes to each protected path fail, and confirms
+          # nothing protected changed on the host.
+          bash openemr-devops/tests/openemr-cmd-e2e/check-ro-git-mounts.sh \
+              openemr-test-e2e-openemr-1 \
+              "${{ github.workspace }}/openemr-wt-test-e2e" \
+              "${{ github.workspace }}/openemr"
 
       - name: "worktree set-env while stack is running (expected: refused with 'Stack must be down')"
         working-directory: openemr
@@ -432,6 +453,13 @@ jobs:
           done
           echo "FAIL: easy-light openemr did not respond on port 8301"
           exit 1
+
+      - name: "Read-only git mounts after set-env to easy-light (override regenerated)"
+        run: |
+          bash openemr-devops/tests/openemr-cmd-e2e/check-ro-git-mounts.sh \
+              openemr-test-e2e-openemr-1 \
+              "${{ github.workspace }}/openemr-wt-test-e2e" \
+              "${{ github.workspace }}/openemr"
 
       - name: "Verify bind mount is host-owned (HOST_UID adoption working)"
         run: |
@@ -781,6 +809,55 @@ jobs:
                   exit 1
               fi
           done
+
+      - name: "Read-only git mounts in all three worktree stacks"
+        run: |
+          # Same check as the lifecycle job, once per stack. With three
+          # worktrees registered, each stack also confirms it can't
+          # write to the other two worktrees' git admin dirs.
+          for slug in multi-easy multi-light multi-redis; do
+              echo "===== ${slug} ====="
+              bash openemr-devops/tests/openemr-cmd-e2e/check-ro-git-mounts.sh \
+                  "openemr-${slug}-openemr-1" \
+                  "${{ github.workspace }}/openemr-wt-${slug}" \
+                  "${{ github.workspace }}/openemr"
+          done
+
+      - name: "Concurrent in-container commits from all three stacks share the primary .git"
+        run: |
+          # All three stacks write objects and refs into the same primary
+          # .git at once. Each commits 25 times in parallel; every branch
+          # must end up with exactly its own 25 commits and the repo must
+          # pass fsck.
+          uid=$(id -u); gid=$(id -g)
+          declare -A base pids
+          for slug in multi-easy multi-light multi-redis; do
+              base[${slug}]=$(git -C "${{ github.workspace }}/openemr-wt-${slug}" rev-parse HEAD)
+          done
+          for slug in multi-easy multi-light multi-redis; do
+              docker exec -u "${uid}:${gid}" -e HOME=/tmp -w /var/www/localhost/htdocs/openemr \
+                  "openemr-${slug}-openemr-1" sh -c '
+                      for i in $(seq 1 25); do
+                          echo "$i" >> concurrent-probe.txt &&
+                          git add concurrent-probe.txt &&
+                          git -c user.name="conc e2e" -c user.email=conc-e2e@example.invalid -c commit.gpgsign=false \
+                              commit --no-verify -q -m "test: concurrent probe $i" || exit 1
+                      done' &
+              pids[${slug}]=$!
+          done
+          rc=0
+          for slug in multi-easy multi-light multi-redis; do
+              wait "${pids[${slug}]}" || { echo "FAIL: commits in ${slug} failed"; rc=1; }
+          done
+          [[ "${rc}" = "0" ]] || exit 1
+          for slug in multi-easy multi-light multi-redis; do
+              wt="${{ github.workspace }}/openemr-wt-${slug}"
+              n=$(git -C "${wt}" rev-list --count "${base[${slug}]}..HEAD")
+              echo "${slug}: ${n} new commits"
+              [[ "${n}" = "25" ]] || { echo "FAIL: ${slug} expected 25 new commits, got ${n}"; exit 1; }
+          done
+          git -C "${{ github.workspace }}/openemr" fsck --connectivity-only --no-dangling
+          echo "concurrent commits OK, fsck clean"
 
       - name: "Verify bind mount is host-owned in BOTH modes (HOST_UID adoption working under concurrency)"
         run: |
@@ -1594,6 +1671,33 @@ jobs:
               || { echo "FAIL: commit subject = '${subj}' (expected 'test(ci): prek probe')"; exit 1; }
           echo "happy-path commit landed: $(git rev-parse --short HEAD) ${subj}"
 
+      - name: "TEST 4 (partial staging): staged change commits, unstaged change survives"
+        working-directory: openemr-wt-prek-e2e
+        run: |
+          # With unstaged changes in a file being committed, prek sets
+          # them aside, runs the hooks on the staged content, then puts
+          # them back. That runs git inside the container against the
+          # read-only primary .git (only objects/, refs/, logs/ and this
+          # worktree's admin dir are writable), so pin that it still works.
+          printf 'prek probe content\nstaged line\n' > openemr-prek-probe.txt
+          git add openemr-prek-probe.txt
+          printf 'prek probe content\nstaged line\nunstaged line\n' > openemr-prek-probe.txt
+          head_before=$(git rev-parse HEAD)
+          git commit -m "test(ci): prek partial staging probe" > /tmp/commit-partial.log 2>&1 \
+              || { cat /tmp/commit-partial.log; echo "FAIL: commit with unstaged changes failed"; exit 1; }
+          cat /tmp/commit-partial.log
+          parent=$(git rev-parse HEAD~1)
+          [[ "${parent}" = "${head_before}" ]] \
+              || { echo "FAIL: HEAD did not advance by one commit"; exit 1; }
+          committed=$(git show HEAD:openemr-prek-probe.txt)
+          [[ "${committed}" = $'prek probe content\nstaged line' ]] \
+              || { echo "FAIL: committed content wrong: ${committed}"; exit 1; }
+          grep -Fxq "unstaged line" openemr-prek-probe.txt \
+              || { echo "FAIL: unstaged change was lost"; cat openemr-prek-probe.txt; exit 1; }
+          git diff --quiet --cached \
+              || { echo "FAIL: index not clean after commit"; git diff --cached; exit 1; }
+          echo "partial-staging commit landed and the unstaged change survived"
+
       - name: Rewind the test commit before teardown
         working-directory: openemr-wt-prek-e2e
         run: |
@@ -1602,7 +1706,7 @@ jobs:
           # cleanup symmetric (state visible if someone inspects
           # post-failure) and avoids a stray ref on the test branch
           # carrying the probe commit in the shared .git.
-          git reset --hard HEAD~1
+          git reset --hard HEAD~2
           [[ ! -f openemr-prek-probe.txt ]] \
               || { echo "FAIL: probe file still on disk after reset"; ls -la; exit 1; }
 
