@@ -6,9 +6,19 @@
 # 8.7.0 on (and in every master-built image) they carry no tests/, tools/ or
 # phpunit*.xml (openemr/openemr#16264). Older images still carry them. Either
 # way the in-pod PHPUnit runs need the test files that match the code in the
-# image, so this script fetches them from the source ref the image records
-# in its org.opencontainers.image.revision label and copies them over the
-# web root. On an image that already has them, it rewrites the same files.
+# image, so this script fetches them from the commit the image was built from
+# and copies them over the web root. On an image that already has them, it
+# rewrites the same files.
+#
+# The commit comes from, in order:
+#   1. OPENEMR_REVISION, when set.
+#   2. /root/openemr-source-commit in the container. Images built after
+#      openemr/openemr#16264 record the exact commit there.
+#   3. The image's org.opencontainers.image.revision label, but only when it
+#      names a release tag (v8_6_0) or a commit SHA. Master and rel-branch
+#      builds label the branch name, and that branch's head moves on after
+#      the build, so fetching it could pair the image with newer tests. The
+#      script fails instead and asks for OPENEMR_REVISION.
 #
 # Usage: install-openemr-test-files.sh <pod> [container]
 #   container defaults to "openemr".
@@ -16,8 +26,9 @@
 # Environment
 #   OPENEMR_REPO       git URL to fetch from
 #                      (default https://github.com/openemr/openemr.git)
-#   OPENEMR_REVISION   use this ref instead of reading the image label
-#                      (for running the script against a local image)
+#   OPENEMR_REVISION   use this ref instead of the one the image records
+#                      (a local image, or a branch-labelled one without
+#                      the commit file)
 #
 # Needs kubectl, git, jq, and docker buildx (for `imagetools inspect`).
 
@@ -35,7 +46,16 @@ container="${2:-openemr}"
 [[ -n "${pod}" ]] || fail "usage: $0 <pod> [container]"
 repo="${OPENEMR_REPO:-https://github.com/openemr/openemr.git}"
 
+COMMIT_FILE=/root/openemr-source-commit
+
 revision="${OPENEMR_REVISION:-}"
+if [[ -z "${revision}" ]]; then
+    recorded=$(kubectl exec "${pod}" -c "${container}" -- cat "${COMMIT_FILE}" 2>/dev/null || true)
+    if [[ "${recorded}" =~ ^[0-9a-f]{40}$ ]]; then
+        revision="${recorded}"
+        echo "${pod} records its source commit ${revision} in ${COMMIT_FILE}"
+    fi
+fi
 if [[ -z "${revision}" ]]; then
     image=$(kubectl get pod "${pod}" -o jsonpath="{.spec.containers[?(@.name==\"${container}\")].image}")
     [[ -n "${image}" ]] || fail "pod ${pod} has no container named ${container}"
@@ -50,6 +70,9 @@ if [[ -z "${revision}" ]]; then
     done <<< "${revisions}"
     if (( ${#revs[@]} != 1 )) || [[ -z "${revs[0]}" ]]; then
         fail "${image} does not record exactly one org.opencontainers.image.revision (got: ${revs[*]:-none})"
+    fi
+    if [[ ! "${revs[0]}" =~ ^(v[0-9]+(_[0-9]+)+|[0-9a-f]{40})$ ]]; then
+        fail "${image} has no ${COMMIT_FILE} and its revision label '${revs[0]}' is a branch, whose head may have moved since the build; set OPENEMR_REVISION to the commit the image was built from"
     fi
     revision="${revs[0]}"
     echo "${image} was built from ${revision}"
