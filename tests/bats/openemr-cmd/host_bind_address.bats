@@ -151,6 +151,25 @@ teardown() {
     assert_output --partial 'result=0.0.0.0'
 }
 
+@test "host_bind_address: a quoted-empty HOST_BIND_ADDRESS in the env file does not count" {
+    local value
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    for value in '""' "''"; do
+        printf 'HOST_BIND_ADDRESS=%s\n' "${value}" > "${ENV_FILE}"
+        run_export "${NO_SOCK}"
+        assert_success
+        assert_output --partial 'result=0.0.0.0'
+    done
+}
+
+@test "host_bind_address: the last env-file assignment wins, with a trailing comment" {
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    printf 'HOST_BIND_ADDRESS=\nHOST_BIND_ADDRESS="127.0.0.1" # loopback\n' > "${ENV_FILE}"
+    run_export "${NO_SOCK}"
+    assert_success
+    assert_output --partial 'result=unset'
+}
+
 # --- end to end: both compose paths export it ------------------------------
 
 @test "host_bind_address: non-worktree up passes HOST_BIND_ADDRESS=0.0.0.0 to compose in an LXC guest" {
@@ -166,6 +185,28 @@ teardown() {
     assert_success
     grep -qx 'HOST_BIND_ADDRESS=0.0.0.0' "${docker_dir}/docker.env" \
         || { cat "${docker_dir}/docker.env"; fail 'compose did not see HOST_BIND_ADDRESS=0.0.0.0'; }
+    rm -rf "${docker_dir}"
+}
+
+@test "host_bind_address: non-worktree up leaves a COMPOSE_ENV_FILES setting alone in an LXC guest" {
+    local docker_dir base
+    docker_dir=$(mk_bind_recording_stub)
+    mk_detect_virt_stub "${docker_dir}" lxc
+    base="${TMP_PARENT}/openemr"
+    mkdir -p "${base}/docker/development-easy"
+    echo 'services: {}' > "${base}/docker/development-easy/docker-compose.yml"
+    printf 'HOST_BIND_ADDRESS=127.0.0.1\n' > "${TMP_PARENT}/private.env"
+
+    run env -i HOME="${HOME:-/tmp}" PATH="${docker_dir}:${PATH}" \
+        COMPOSE_ENV_FILES="${TMP_PARENT}/none.env,${TMP_PARENT}/private.env" \
+        bash -c "cd '${base}/docker/development-easy' && '${SCRIPT}' up"
+    assert_success
+    # The compose probe logs a line before any export, so assert that no
+    # call ever saw the guest default rather than that one saw it unset.
+    if grep -q 'HOST_BIND_ADDRESS=0.0.0.0' "${docker_dir}/docker.env"; then
+        cat "${docker_dir}/docker.env"
+        fail 'openemr-cmd overrode the COMPOSE_ENV_FILES value'
+    fi
     rm -rf "${docker_dir}"
 }
 
