@@ -7,7 +7,9 @@
 # HOST_BIND_ADDRESS=0.0.0.0 there unless the user already set it.
 #
 # Guest detection is faked two ways: a systemd-detect-virt stub on PATH
-# for LXC, and a Unix socket at OE_INCUS_GUEST_SOCK for Incus.
+# for LXC, and a Unix socket at OE_INCUS_GUEST_SOCK for Incus. The value
+# compose resolved comes from a fake compose command, except in the tests
+# that run the real docker compose where it is installed.
 
 load '../test_helper/bats-support/load'
 load '../test_helper/bats-assert/load'
@@ -26,35 +28,56 @@ STUB
     chmod +x "${dir}/systemd-detect-virt"
 }
 
-# Docker stub that records HOST_BIND_ADDRESS at every invocation.
+# Docker stub that records HOST_BIND_ADDRESS and the arguments of every
+# invocation, and answers `config --environment` with $1 (default: nothing).
 mk_bind_recording_stub() {
-    local d
+    local d resolved=${1:-}
     d=$(oc_mktempdir)
     : > "${d}/docker.env"
+    : > "${d}/docker.args"
     cat > "${d}/docker" <<STUB
 #!/bin/sh
 printf 'HOST_BIND_ADDRESS=%s\n' "\${HOST_BIND_ADDRESS-unset}" >> "${d}/docker.env"
+printf '%s\n' "\$*" >> "${d}/docker.args"
+case "\$*" in
+    *'config --environment') [ -z '${resolved}' ] || printf '%s\n' '${resolved}' ;;
+esac
 exit 0
 STUB
     chmod +x "${d}/docker"
     echo "${d}"
 }
 
+# A fake compose command: logs its arguments to fake-compose.args, prints
+# FAKE_ENV (lines of KEY=value) and exits with FAKE_STATUS (default 0).
+mk_fake_compose() {
+    local dir=$1
+    cat > "${dir}/fake-compose" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> '${dir}/fake-compose.args'
+[ -z "\${FAKE_ENV:-}" ] || printf '%s\n' "\${FAKE_ENV}"
+exit "\${FAKE_STATUS:-0}"
+STUB
+    chmod +x "${dir}/fake-compose"
+}
+
 # Source openemr-cmd's functions in a clean shell, point the Incus socket
-# at $2, run export_host_bind_address with PATH=$1, and print the result
-# as result=<HOST_BIND_ADDRESS or unset>. Extra args are env assignments.
+# at $2, run export_host_bind_address with PATH=$1 and the compose command
+# in COMPOSE (default: the fake), and print the result as
+# result=<HOST_BIND_ADDRESS or unset>. Extra args are env assignments.
 run_export_with_path() {
     local path=$1 sock=$2
     shift 2
-    run env -i HOME="${HOME:-/tmp}" PATH="${PATH}" "$@" \
-        OPENEMR_ROOT="${TMP_PARENT}" SOCK="${sock}" DETECT_PATH="${path}" ENV_FILE="${ENV_FILE}" \
+    run env -i HOME="${HOME:-/tmp}" PATH="${PATH}" COMPOSE="${STUB_DIR}/fake-compose" "$@" \
+        OPENEMR_ROOT="${TMP_PARENT}" SOCK="${sock}" DETECT_PATH="${path}" \
         bash -c "
             set -euo pipefail
             __OPENEMR_CMD_SOURCE_FUNCS_ONLY=1
             source '${SCRIPT}'
             OE_INCUS_GUEST_SOCK=\"\${SOCK}\"
             PATH=\"\${DETECT_PATH}\"
-            export_host_bind_address \"\${ENV_FILE}\"
+            read -r -a compose <<< \"\${COMPOSE}\"
+            export_host_bind_address \"\${compose[@]}\"
             printf 'result=%s\n' \"\${HOST_BIND_ADDRESS-unset}\"
         "
 }
@@ -66,14 +89,22 @@ run_export() {
     run_export_with_path "${STUB_DIR}:${PATH}" "${sock}" "$@"
 }
 
+# Skip unless the real docker compose can print its interpolation
+# environment.
+require_compose_environment() {
+    local help
+    help=$(docker compose config --help 2>/dev/null) || help=''
+    [[ "${help}" = *--environment* ]] || skip 'needs docker compose with config --environment'
+}
+
 setup() {
     SCRIPT="$(oc_script_path)"
     [[ -x "$SCRIPT" ]] || skip "openemr-cmd script not found"
     TMP_PARENT=$(oc_mktempdir)
     STUB_DIR=$(oc_mktempdir)
     NO_SOCK="${TMP_PARENT}/no-such-sock"
-    ENV_FILE="${TMP_PARENT}/compose.env"
-    export TMP_PARENT STUB_DIR NO_SOCK ENV_FILE
+    mk_fake_compose "${STUB_DIR}"
+    export TMP_PARENT STUB_DIR NO_SOCK
 }
 
 teardown() {
@@ -90,6 +121,8 @@ teardown() {
     assert_success
     assert_output --partial 'result=unset'
     refute_output --partial 'guest detected'
+    # Outside a guest, compose is not asked at all.
+    [[ ! -e "${STUB_DIR}/fake-compose.args" ]] || fail 'compose was asked outside a guest'
 }
 
 @test "host_bind_address: leaves HOST_BIND_ADDRESS unset in a non-LXC container" {
@@ -108,7 +141,7 @@ teardown() {
 
 @test "host_bind_address: publishes on 0.0.0.0 inside an LXC container" {
     mk_detect_virt_stub "${STUB_DIR}" lxc
-    run_export "${NO_SOCK}"
+    run_export "${NO_SOCK}" FAKE_ENV='WT_NAME=x'
     assert_success
     assert_output --partial 'result=0.0.0.0'
     assert_output --partial 'LXC or Incus guest detected'
@@ -125,6 +158,14 @@ teardown() {
     assert_output --partial 'result=0.0.0.0'
 }
 
+@test "host_bind_address: asks compose with the caller's arguments" {
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    run_export "${NO_SOCK}" COMPOSE="${STUB_DIR}/fake-compose --env-file /x/.env -p demo"
+    assert_success
+    run cat "${STUB_DIR}/fake-compose.args"
+    assert_output -- '--env-file /x/.env -p demo config --environment'
+}
+
 @test "host_bind_address: a user-set HOST_BIND_ADDRESS wins inside a guest" {
     mk_detect_virt_stub "${STUB_DIR}" lxc
     run_export "${NO_SOCK}" HOST_BIND_ADDRESS=10.0.3.50
@@ -133,39 +174,70 @@ teardown() {
     refute_output --partial 'guest detected'
 }
 
-@test "host_bind_address: a HOST_BIND_ADDRESS in the compose env file wins inside a guest" {
+@test "host_bind_address: a nonempty value compose resolved wins inside a guest" {
     mk_detect_virt_stub "${STUB_DIR}" lxc
-    printf 'WT_NAME=x\nexport HOST_BIND_ADDRESS=127.0.0.1\n' > "${ENV_FILE}"
-    run_export "${NO_SOCK}"
+    run_export "${NO_SOCK}" FAKE_ENV="$(printf 'WT_NAME=x\nHOST_BIND_ADDRESS=127.0.0.1')"
     assert_success
-    # Left unset in the shell so compose reads the file's value.
+    # Left unset in the shell so compose keeps the value it resolved.
     assert_output --partial 'result=unset'
     refute_output --partial 'guest detected'
 }
 
-@test "host_bind_address: an empty or commented HOST_BIND_ADDRESS in the env file does not count" {
+@test "host_bind_address: an empty value compose resolved gets the guest default" {
     mk_detect_virt_stub "${STUB_DIR}" lxc
-    printf '# HOST_BIND_ADDRESS=127.0.0.1\nHOST_BIND_ADDRESS=\n' > "${ENV_FILE}"
-    run_export "${NO_SOCK}"
+    run_export "${NO_SOCK}" HOST_BIND_ADDRESS= FAKE_ENV='HOST_BIND_ADDRESS='
     assert_success
     assert_output --partial 'result=0.0.0.0'
 }
 
-@test "host_bind_address: a quoted-empty HOST_BIND_ADDRESS in the env file does not count" {
-    local value
+@test "host_bind_address: leaves HOST_BIND_ADDRESS alone and says so when compose cannot report it" {
     mk_detect_virt_stub "${STUB_DIR}" lxc
-    for value in '""' "''"; do
-        printf 'HOST_BIND_ADDRESS=%s\n' "${value}" > "${ENV_FILE}"
-        run_export "${NO_SOCK}"
-        assert_success
-        assert_output --partial 'result=0.0.0.0'
-    done
+    run_export "${NO_SOCK}" FAKE_STATUS=1
+    assert_success
+    assert_output --partial 'result=unset'
+    assert_output --partial 'export HOST_BIND_ADDRESS=0.0.0.0'
 }
 
-@test "host_bind_address: the last env-file assignment wins, with a trailing comment" {
+# --- the real docker compose resolves the env files -------------------------
+
+@test "host_bind_address: real compose: an env file expanding to empty gets the guest default" {
+    require_compose_environment
     mk_detect_virt_stub "${STUB_DIR}" lxc
-    printf 'HOST_BIND_ADDRESS=\nHOST_BIND_ADDRESS="127.0.0.1" # loopback\n' > "${ENV_FILE}"
-    run_export "${NO_SOCK}"
+    mkdir -p "${TMP_PARENT}/stack"
+    printf 'services:\n  a:\n    image: alpine\n' > "${TMP_PARENT}/stack/docker-compose.yml"
+    # compose expands this reference, not the shell.
+    cat > "${TMP_PARENT}/stack/.env" <<'ENV'
+HOST_BIND_ADDRESS=${BIND_ADDRESS:-}
+ENV
+    run_export "${NO_SOCK}" \
+        COMPOSE="docker compose --project-directory ${TMP_PARENT}/stack"
+    assert_success
+    assert_output --partial 'result=0.0.0.0'
+}
+
+@test "host_bind_address: real compose: the last COMPOSE_ENV_FILES file wins, and .env is ignored" {
+    require_compose_environment
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    mkdir -p "${TMP_PARENT}/stack"
+    printf 'services:\n  a:\n    image: alpine\n' > "${TMP_PARENT}/stack/docker-compose.yml"
+    printf 'HOST_BIND_ADDRESS=127.0.0.1\n' > "${TMP_PARENT}/stack/.env"
+    printf 'HOST_BIND_ADDRESS=127.0.0.1\n' > "${TMP_PARENT}/a.env"
+    printf 'HOST_BIND_ADDRESS=""\n' > "${TMP_PARENT}/b.env"
+    run_export "${NO_SOCK}" \
+        COMPOSE_ENV_FILES="${TMP_PARENT}/a.env,${TMP_PARENT}/b.env" \
+        COMPOSE="docker compose --project-directory ${TMP_PARENT}/stack"
+    assert_success
+    assert_output --partial 'result=0.0.0.0'
+}
+
+@test "host_bind_address: real compose: a loopback env file wins inside a guest" {
+    require_compose_environment
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    mkdir -p "${TMP_PARENT}/stack"
+    printf 'services:\n  a:\n    image: alpine\n' > "${TMP_PARENT}/stack/docker-compose.yml"
+    printf 'HOST_BIND_ADDRESS="127.0.0.1" # loopback\n' > "${TMP_PARENT}/stack/.env"
+    run_export "${NO_SOCK}" \
+        COMPOSE="docker compose --project-directory ${TMP_PARENT}/stack"
     assert_success
     assert_output --partial 'result=unset'
 }
@@ -188,24 +260,20 @@ teardown() {
     rm -rf "${docker_dir}"
 }
 
-@test "host_bind_address: non-worktree up leaves a COMPOSE_ENV_FILES setting alone in an LXC guest" {
+@test "host_bind_address: non-worktree up keeps the address compose resolved in an LXC guest" {
     local docker_dir base
-    docker_dir=$(mk_bind_recording_stub)
+    docker_dir=$(mk_bind_recording_stub 'HOST_BIND_ADDRESS=127.0.0.1')
     mk_detect_virt_stub "${docker_dir}" lxc
     base="${TMP_PARENT}/openemr"
     mkdir -p "${base}/docker/development-easy"
     echo 'services: {}' > "${base}/docker/development-easy/docker-compose.yml"
-    printf 'HOST_BIND_ADDRESS=127.0.0.1\n' > "${TMP_PARENT}/private.env"
 
     run env -i HOME="${HOME:-/tmp}" PATH="${docker_dir}:${PATH}" \
-        COMPOSE_ENV_FILES="${TMP_PARENT}/none.env,${TMP_PARENT}/private.env" \
         bash -c "cd '${base}/docker/development-easy' && '${SCRIPT}' up"
     assert_success
-    # The compose probe logs a line before any export, so assert that no
-    # call ever saw the guest default rather than that one saw it unset.
     if grep -q 'HOST_BIND_ADDRESS=0.0.0.0' "${docker_dir}/docker.env"; then
         cat "${docker_dir}/docker.env"
-        fail 'openemr-cmd overrode the COMPOSE_ENV_FILES value'
+        fail 'openemr-cmd overrode the address compose resolved'
     fi
     rm -rf "${docker_dir}"
 }
@@ -230,5 +298,8 @@ teardown() {
     assert_success
     grep -qx 'HOST_BIND_ADDRESS=0.0.0.0' "${docker_dir}/docker.env" \
         || { cat "${docker_dir}/docker.env"; fail 'compose did not see HOST_BIND_ADDRESS=0.0.0.0'; }
+    # compose was asked with the worktree's own env file and project.
+    grep -q -- '--env-file .*/\.env -p openemr-bind-test .*config --environment' "${docker_dir}/docker.args" \
+        || { cat "${docker_dir}/docker.args"; fail 'compose was not asked with the worktree env file'; }
     rm -rf "${docker_dir}"
 }
