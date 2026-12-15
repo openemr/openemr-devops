@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.56"
+VERSION="1.0.57"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -147,6 +147,26 @@ else
     OE_REALPATH_E=(realpath)
     OE_REALPATH_M=(realpath)
 fi
+
+# Incus creates this guest API socket in every container and VM it runs.
+# Tests point it at a scratch path after sourcing the functions.
+OE_INCUS_GUEST_SOCK=/dev/incus/sock
+
+# The openemr/openemr development compose files publish ports on
+# ${HOST_BIND_ADDRESS:-127.0.0.1}. Inside an LXC container or an Incus
+# instance the browser runs outside the guest, so loopback is unreachable
+# from it. The claude-appliance guides put the guest behind a NAT bridge,
+# which already keeps the LAN out, so publish on every guest interface
+# there. A HOST_BIND_ADDRESS the user set wins.
+export_host_bind_address() {
+    local virt
+    [[ -z "${HOST_BIND_ADDRESS:-}" ]] || return 0
+    virt=$(systemd-detect-virt --container 2>/dev/null) || true
+    if [[ -S "${OE_INCUS_GUEST_SOCK}" ]] || [[ "${virt}" = 'lxc' ]]; then
+        export HOST_BIND_ADDRESS='0.0.0.0'
+        wt_info 'LXC or Incus guest detected: publishing ports on all guest interfaces (HOST_BIND_ADDRESS=0.0.0.0)' >&2
+    fi
+}
 
 # ============================================================================
 # WORKTREE STATE LOCK
@@ -788,6 +808,7 @@ wt_compose_cmd() {
     # This tool is designed for use on branches you own and trust — do not
     # run worktree up/down/list against untrusted branches or PRs, as a
     # malicious compose file could mount host paths or run arbitrary images.
+    export_host_bind_address
     "${DOCKER_COMPOSE_CMD[@]}" \
         --env-file "${dir}/${compose_subdir}/.env" \
         -p "openemr-${slug}" \
@@ -1688,6 +1709,7 @@ run_docker_compose() {
     # backwards compatible.
     export HOST_UID="${HOST_UID:-$(id -u)}"
     export HOST_GID="${HOST_GID:-$(id -g)}"
+    export_host_bind_address
     # Execute the stored command with provided arguments
     "${DOCKER_COMPOSE_CMD[@]}" "$@"
 }
