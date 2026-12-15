@@ -47,14 +47,14 @@ run_export_with_path() {
     local path=$1 sock=$2
     shift 2
     run env -i HOME="${HOME:-/tmp}" PATH="${PATH}" "$@" \
-        OPENEMR_ROOT="${TMP_PARENT}" SOCK="${sock}" DETECT_PATH="${path}" \
+        OPENEMR_ROOT="${TMP_PARENT}" SOCK="${sock}" DETECT_PATH="${path}" ENV_FILE="${ENV_FILE}" \
         bash -c "
             set -euo pipefail
             __OPENEMR_CMD_SOURCE_FUNCS_ONLY=1
             source '${SCRIPT}'
             OE_INCUS_GUEST_SOCK=\"\${SOCK}\"
             PATH=\"\${DETECT_PATH}\"
-            export_host_bind_address
+            export_host_bind_address \"\${ENV_FILE}\"
             printf 'result=%s\n' \"\${HOST_BIND_ADDRESS-unset}\"
         "
 }
@@ -72,7 +72,8 @@ setup() {
     TMP_PARENT=$(oc_mktempdir)
     STUB_DIR=$(oc_mktempdir)
     NO_SOCK="${TMP_PARENT}/no-such-sock"
-    export TMP_PARENT STUB_DIR NO_SOCK
+    ENV_FILE="${TMP_PARENT}/compose.env"
+    export TMP_PARENT STUB_DIR NO_SOCK ENV_FILE
 }
 
 teardown() {
@@ -132,6 +133,24 @@ teardown() {
     refute_output --partial 'guest detected'
 }
 
+@test "host_bind_address: a HOST_BIND_ADDRESS in the compose env file wins inside a guest" {
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    printf 'WT_NAME=x\nexport HOST_BIND_ADDRESS=127.0.0.1\n' > "${ENV_FILE}"
+    run_export "${NO_SOCK}"
+    assert_success
+    # Left unset in the shell so compose reads the file's value.
+    assert_output --partial 'result=unset'
+    refute_output --partial 'guest detected'
+}
+
+@test "host_bind_address: an empty or commented HOST_BIND_ADDRESS in the env file does not count" {
+    mk_detect_virt_stub "${STUB_DIR}" lxc
+    printf '# HOST_BIND_ADDRESS=127.0.0.1\nHOST_BIND_ADDRESS=\n' > "${ENV_FILE}"
+    run_export "${NO_SOCK}"
+    assert_success
+    assert_output --partial 'result=0.0.0.0'
+}
+
 # --- end to end: both compose paths export it ------------------------------
 
 @test "host_bind_address: non-worktree up passes HOST_BIND_ADDRESS=0.0.0.0 to compose in an LXC guest" {
@@ -158,13 +177,13 @@ teardown() {
     mkdir -p "${root}"
     oc_init_repo_with_fixtures "${root}"
 
-    run env PATH="${docker_dir}:${PATH}" OPENEMR_ROOT="${root}" \
+    run env -u HOST_BIND_ADDRESS PATH="${docker_dir}:${PATH}" OPENEMR_ROOT="${root}" \
         WORKTREE_PARENT="${TMP_PARENT}" WT_CANONICAL_URL="file://${root}" \
         "${SCRIPT}" worktree add bind-test -b --env easy-light
     assert_success
     : > "${docker_dir}/docker.env"
 
-    run env PATH="${docker_dir}:${PATH}" OPENEMR_ROOT="${root}" \
+    run env -u HOST_BIND_ADDRESS PATH="${docker_dir}:${PATH}" OPENEMR_ROOT="${root}" \
         WORKTREE_PARENT="${TMP_PARENT}" \
         "${SCRIPT}" worktree up bind-test
     assert_success

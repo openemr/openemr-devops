@@ -157,10 +157,16 @@ OE_INCUS_GUEST_SOCK=/dev/incus/sock
 # instance the browser runs outside the guest, so loopback is unreachable
 # from it. The claude-appliance guides put the guest behind a NAT bridge,
 # which already keeps the LAN out, so publish on every guest interface
-# there. A HOST_BIND_ADDRESS the user set wins.
+# there. A HOST_BIND_ADDRESS the user set wins, whether exported or written
+# in the compose env file ($1), which compose reads after the shell.
+# Usage: export_host_bind_address <compose-env-file>
 export_host_bind_address() {
-    local virt
+    local env_file=$1 virt
     [[ -z "${HOST_BIND_ADDRESS:-}" ]] || return 0
+    if [[ -f "${env_file}" ]] \
+        && grep -qE '^[[:space:]]*(export[[:space:]]+)?HOST_BIND_ADDRESS=[^[:space:]#]' "${env_file}"; then
+        return 0
+    fi
     virt=$(systemd-detect-virt --container 2>/dev/null) || true
     if [[ -S "${OE_INCUS_GUEST_SOCK}" ]] || [[ "${virt}" = 'lxc' ]]; then
         export HOST_BIND_ADDRESS='0.0.0.0'
@@ -808,7 +814,7 @@ wt_compose_cmd() {
     # This tool is designed for use on branches you own and trust — do not
     # run worktree up/down/list against untrusted branches or PRs, as a
     # malicious compose file could mount host paths or run arbitrary images.
-    export_host_bind_address
+    export_host_bind_address "${dir}/${compose_subdir}/.env"
     "${DOCKER_COMPOSE_CMD[@]}" \
         --env-file "${dir}/${compose_subdir}/.env" \
         -p "openemr-${slug}" \
@@ -1709,7 +1715,9 @@ run_docker_compose() {
     # backwards compatible.
     export HOST_UID="${HOST_UID:-$(id -u)}"
     export HOST_GID="${HOST_GID:-$(id -g)}"
-    export_host_bind_address
+    # Non-worktree commands run from a docker/development-*/ dir, where
+    # compose reads .env from the working directory.
+    export_host_bind_address "${PWD}/.env"
     # Execute the stored command with provided arguments
     "${DOCKER_COMPOSE_CMD[@]}" "$@"
 }
