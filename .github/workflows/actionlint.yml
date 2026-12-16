@@ -63,6 +63,9 @@ jobs:
           printf '%s\n' "$bin" >> "$GITHUB_PATH"
 
       - name: Run actionlint
+        # Fail on shellcheck warnings and errors, not on info or style notes.
+        env:
+          SHELLCHECK_OPTS: --severity=warning
         run: |
           actionlint -version
           actionlint
