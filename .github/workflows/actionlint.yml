@@ -16,12 +16,53 @@ on:
       - '.github/actions/**'
       - '.github/workflows/**'
 
+permissions:
+  contents: read
+
 jobs:
   actionlint:
     name: actionlint
     runs-on: ubuntu-latest
+    # actionlint comes from kjanat/actionlint, a maintained fork of
+    # rhysd/actionlint, which has released nothing since 1.7.12. shellcheck is
+    # pinned too, so a newer one on the runner image can't add findings
+    # unannounced. Each download is checked against the SHA-256 in its
+    # release's checksums. Dependabot does not see these pins; bump them by
+    # hand.
+    env:
+      ACTIONLINT_VERSION: 1.17.1
+      SHELLCHECK_VERSION: v0.11.0
     steps:
       - uses: actions/checkout@v7
-      - uses: reviewdog/action-actionlint@v1
         with:
-          fail_level: error
+          persist-credentials: false
+
+      - name: Install actionlint and shellcheck
+        run: |
+          case "$(uname -m)" in
+            x86_64)
+              al_arch=amd64 al_sha=6bfe0f49f0e108b9b23732baf7de63bfa4d89174fa40f9cb98feb9676df3318f
+              sc_arch=x86_64 sc_sha=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+              ;;
+            aarch64)
+              al_arch=arm64 al_sha=81fa498f30f5dfadcc87fff0ff073281703fc56e9b50bc523b415c69aef0cccc
+              sc_arch=aarch64 sc_sha=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+              ;;
+            *) printf 'Unsupported runner architecture: %s\n' "$(uname -m)" >&2; exit 1 ;;
+          esac
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          al="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSLo "$al" "https://github.com/kjanat/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${al_arch}.tar.gz"
+          printf '%s  %s\n' "$al_sha" "$al" | sha256sum --check --strict
+          tar -xzf "$al" -C "$bin" actionlint
+          sc="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl -fsSLo "$sc" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${sc_arch}.tar.xz"
+          printf '%s  %s\n' "$sc_sha" "$sc" | sha256sum --check --strict
+          tar -xJf "$sc" -C "$bin" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+
+      - name: Run actionlint
+        run: |
+          actionlint -version
+          actionlint
