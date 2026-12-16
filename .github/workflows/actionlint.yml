@@ -23,12 +23,11 @@ jobs:
   actionlint:
     name: actionlint
     runs-on: ubuntu-latest
-    # actionlint comes from kjanat/actionlint, a maintained fork of
-    # rhysd/actionlint, which has released nothing since 1.7.12. shellcheck is
-    # pinned too, so a newer one on the runner image can't add findings
-    # unannounced. Each download is checked against the SHA-256 in its
-    # release's checksums. Dependabot does not see these pins; bump them by
-    # hand.
+    # Take actionlint from kjanat/actionlint, a maintained fork of
+    # rhysd/actionlint, which has released nothing since 1.7.12. Pin
+    # shellcheck too, so a newer one on the runner image can't add findings
+    # unannounced. Check each download against the SHA-256 in its release's
+    # checksums. Dependabot does not see these pins; bump them by hand.
     env:
       ACTIONLINT_VERSION: 1.17.1
       SHELLCHECK_VERSION: v0.11.0
