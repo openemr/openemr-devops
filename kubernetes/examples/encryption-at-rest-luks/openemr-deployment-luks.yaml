@@ -94,10 +94,10 @@ spec:
       terminationGracePeriodSeconds: 200
       initContainers:
       - name: init-mysql-wait
-        image: busybox:1.38.0@sha256:2d0d9169fc0a3269ef05f24de738404f8dea709fa115a63d6c24190d6a452082
+        image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
         command: ['sh', '-c', "until nc -z mysql-primary 3306; do echo waiting for mysql; sleep 2; done"]
       - name: init-redis-wait
-        image: busybox:1.38.0@sha256:2d0d9169fc0a3269ef05f24de738404f8dea709fa115a63d6c24190d6a452082
+        image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
         command: ['sh', '-c', "until nc -z redis 6379; do echo waiting for redis; sleep 2; done"]
       # Native sidecar (K8s 1.29+ GA): restartPolicy: Always on an initContainer
       # means this container starts before the main container, runs for the
