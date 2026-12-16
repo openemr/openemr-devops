@@ -1,0 +1,40 @@
+name: BATS welcome-new-contributors
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/test-bats-welcome-new-contributors.yml'
+      - '.github/scripts/welcome-new-contributors.sh'
+      - '.github/welcome/**'
+      - 'tests/bats/welcome-new-contributors/**'
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/test-bats-welcome-new-contributors.yml'
+      - '.github/scripts/welcome-new-contributors.sh'
+      - '.github/welcome/**'
+      - 'tests/bats/welcome-new-contributors/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bats-welcome-new-contributors:
+    name: BATS welcome-new-contributors
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Bats
+        run: |
+          git clone --depth 1 --branch v1.13.0 https://github.com/bats-core/bats-core.git /tmp/bats-core
+          /tmp/bats-core/install.sh "$HOME/bats"
+          echo "$HOME/bats/bin" >> "$GITHUB_PATH"
+      - name: Run BATS tests (welcome-new-contributors)
+        run: bats tests/bats/welcome-new-contributors/
