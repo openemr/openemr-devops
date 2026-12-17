@@ -35,7 +35,7 @@ spec:
       # reachable from the stunnel sidecar in the same pod netns.
       initContainers:
       - name: block-plain-nfs
-        image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+        image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
         securityContext:
           capabilities:
             add: ["NET_ADMIN"]
@@ -130,7 +130,7 @@ spec:
         # Entrypoint installs stunnel at pod start — cheap (seconds)
         # and keeps us independent of third-party stunnel-prebaked
         # images with varying maintenance signals.
-        image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+        image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
         command: ["/bin/sh", "-c"]
         args:
           - |
