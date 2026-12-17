@@ -33,7 +33,7 @@ spec:
   # StatefulSet used). Without it the operator runs its own default
   # (mariadb:12.3.3 for operator 26.10.2, a tag without a digest), and
   # Dependabot, which watches this directory, would no longer track it.
-  image: mariadb:11.8.10@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
+  image: mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
 
   # Root password reused from the existing Secret (shape unchanged).
   rootPasswordSecretKeyRef:
