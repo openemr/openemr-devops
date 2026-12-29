@@ -9,14 +9,17 @@
 #   2. Fall back to CONTAINER_ID (the global one resolved earlier).
 #   3. If still empty, surface a "no running openemr container" error.
 #   4. Otherwise: docker exec -w /var/www/localhost/htdocs/openemr -i <id>
-#      sh -c '<inline-script>' sh <args>
-#   5. The inline script substitutes actionlint-docker → actionlint-system
-#      ONLY for `run` / `install-hooks` subcommands (which read the config).
-#      All other subcommands (--version, --help, autoupdate, etc.) pass
-#      through unchanged.
+#      sh -c '<root-script>' sh '<hook-script>' <args>
+#   5. The root script prepares apache and runs the hook script as apache
+#      (or as root on an image without HOST_UID support). The hook script
+#      substitutes actionlint-docker → actionlint-system ONLY for `run` /
+#      `install-hooks` subcommands (which read the config). All other
+#      subcommands (--version, --help, autoupdate, etc.) pass through
+#      unchanged.
 #
-# The inline script runs IN the container; our stub only records the
-# outer `docker exec` invocation. So these tests pin:
+# The inline scripts run IN the container; our stub only records the
+# outer `docker exec` invocation. prek_as_apache.bats runs the scripts
+# themselves. So these tests pin:
 #   - the outer dispatch shape (-w, -i, container id, sh -c, args)
 #   - the inline script contains the actionlint substitution logic
 #   - the no-container error path
@@ -45,11 +48,11 @@ oc_run() {
 
 # --- outer dispatch shape --------------------------------------------------
 # The recorded docker.log captures `docker exec ...` invocations via
-# `echo "$@"`. The inline script for prek contains newlines, so a single
+# `echo "$@"`. The inline scripts for prek contain newlines, so a single
 # invocation spans multiple log lines: the FIRST line starts with
 # `exec -w /var/www/localhost/htdocs/openemr -i <id> sh -c`, the MIDDLE
-# lines are the inline script body, and the LAST line is the trailing
-# `sh <args>` (positional args to the inline sh). Anchor the
+# lines are the two script bodies, and the LAST line is the hook script's
+# trailing indentation followed by the prek args. Anchor the
 # "trailing-args" check to the last line of the log.
 
 @test "prek run: 'docker exec -w /var/www/localhost/htdocs/openemr -i <id> sh -c <script> sh run'" {
@@ -57,8 +60,8 @@ oc_run() {
     assert_success
     grep -Fq "exec -w /var/www/localhost/htdocs/openemr -i ${CONTAINER} sh -c" "${STUB_DIR}/docker.log" \
         || { cat "${STUB_DIR}/docker.log"; fail "expected 'exec -w .../openemr -i ${CONTAINER} sh -c' invocation"; }
-    grep -Eq '[[:space:]]sh run$' "${STUB_DIR}/docker.log" \
-        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'sh run' (positional args to inline sh)"; }
+    tail -n 1 "${STUB_DIR}/docker.log" | grep -Eq '^[[:space:]]+run$' \
+        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'run' after the hook script (positional args to inline sh)"; }
 }
 
 @test "prek install-hooks: same outer dispatch, args pass through to inline sh" {
@@ -66,8 +69,8 @@ oc_run() {
     assert_success
     grep -Fq "exec -w /var/www/localhost/htdocs/openemr -i ${CONTAINER} sh -c" "${STUB_DIR}/docker.log" \
         || fail "expected docker exec dispatch"
-    grep -Eq '[[:space:]]sh install-hooks$' "${STUB_DIR}/docker.log" \
-        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'sh install-hooks'"; }
+    tail -n 1 "${STUB_DIR}/docker.log" | grep -Eq '^[[:space:]]+install-hooks$' \
+        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'install-hooks' after the hook script"; }
 }
 
 @test "prek run --all-files phpstan: args after the subcommand are also forwarded" {
@@ -75,8 +78,8 @@ oc_run() {
     assert_success
     grep -Fq "exec -w /var/www/localhost/htdocs/openemr -i ${CONTAINER} sh -c" "${STUB_DIR}/docker.log" \
         || fail "expected docker exec dispatch"
-    grep -Eq '[[:space:]]sh run --all-files phpstan$' "${STUB_DIR}/docker.log" \
-        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'sh run --all-files phpstan'"; }
+    tail -n 1 "${STUB_DIR}/docker.log" | grep -Eq '^[[:space:]]+run --all-files phpstan$' \
+        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'run --all-files phpstan' after the hook script"; }
 }
 
 @test "prek --version: pass-through path (no actionlint substitution required)" {
@@ -84,8 +87,8 @@ oc_run() {
     assert_success
     grep -Fq "exec -w /var/www/localhost/htdocs/openemr -i ${CONTAINER} sh -c" "${STUB_DIR}/docker.log" \
         || fail "expected docker exec dispatch"
-    grep -Eq '[[:space:]]sh --version$' "${STUB_DIR}/docker.log" \
-        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing 'sh --version'"; }
+    tail -n 1 "${STUB_DIR}/docker.log" | grep -Eq '^[[:space:]]+--version$' \
+        || { cat "${STUB_DIR}/docker.log"; fail "expected trailing '--version' after the hook script"; }
 }
 
 # --- inline script contains the actionlint substitution + pass-through ----
@@ -105,13 +108,12 @@ oc_run() {
         || { cat "${STUB_DIR}/docker.log"; fail "inline script missing 'sed' substitution command"; }
 }
 
-@test "prek dispatch: inline script rewrites 'php bin/console' entries to drop to apache" {
-    # bin/console has RootCliGuard::assertNotRoot(); the in-container prek
-    # dispatch runs as root by default, so any hook whose entry is
-    # `php bin/console ...` (currently license-headers from openemr#15088)
-    # would fatal. The inline sed drops those entries to apache via su-exec
-    # so the guard passes. Host-direct prek is not affected: that runs as
-    # the developer's uid, which already passes the guard without a rewrite.
+@test "prek dispatch: root fallback rewrites 'php bin/console' entries to drop to apache" {
+    # bin/console has RootCliGuard::assertNotRoot(). The hooks normally run
+    # as apache and need no rewrite, but on an image without HOST_UID
+    # support they fall back to root, where any hook whose entry is
+    # `php bin/console ...` would fatal. The fallback's sed drops those
+    # entries to apache via su-exec so the guard passes.
     run oc_run prek run
     assert_success
     grep -Fq "entry: php bin/console" "${STUB_DIR}/docker.log" \
@@ -120,20 +122,21 @@ oc_run() {
         || { cat "${STUB_DIR}/docker.log"; fail "inline script missing 'entry: su-exec apache php bin/console' replacement"; }
 }
 
-@test "prek dispatch: inline script keeps hook environments out of /root" {
-    # Root installs the hook environments, but bin/console hooks run as
-    # apache, which cannot traverse /root (mode 700). sql-lint runs sqruff
-    # from its own environment, so the environments must live outside /root.
+@test "prek dispatch: root fallback keeps hook environments out of /root" {
+    # In the root fallback, root installs the hook environments, but
+    # bin/console hooks run as apache, which cannot traverse /root (mode
+    # 700). sql-lint runs sqruff from its own environment, so the
+    # environments must live outside /root.
     run oc_run prek run
     assert_success
     grep -Fq "export PRE_COMMIT_HOME=/var/cache/pre-commit" "${STUB_DIR}/docker.log" \
         || { cat "${STUB_DIR}/docker.log"; fail "inline script missing 'export PRE_COMMIT_HOME=/var/cache/pre-commit'"; }
 }
 
-@test "prek dispatch: inline script opens hook environments to apache before running hooks" {
+@test "prek dispatch: root fallback opens hook environments to apache before running hooks" {
     # pre-commit makes each environment's repo dir with mkdtemp (mode 700),
-    # so the script installs the environments first and opens those dirs
-    # before any hook runs.
+    # so the root fallback installs the environments first and opens those
+    # dirs before any hook runs.
     run oc_run prek run
     assert_success
     grep -Fq 'pre-commit install-hooks --config "${cfg}"' "${STUB_DIR}/docker.log" \
@@ -142,7 +145,7 @@ oc_run() {
         || { cat "${STUB_DIR}/docker.log"; fail "inline script missing the chmod of the repo dirs"; }
 }
 
-@test "prek dispatch: a failed up-front install-hooks does not stop the run" {
+@test "prek dispatch: a failed up-front install-hooks in the root fallback does not stop the run" {
     # install-hooks reads the default config and installs every hook, so it
     # must not abort a run that passes its own --config or selects hooks.
     run oc_run prek run
