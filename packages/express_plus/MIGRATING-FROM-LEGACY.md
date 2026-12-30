@@ -419,7 +419,19 @@ docker exec appliance-mysql-1 mariadb -uroot -proot -N openemr -e "SELECT v_majo
 docker exec appliance-openemr-1 grep '\$v_database' /var/www/localhost/htdocs/openemr/version.php
 ```
 
-**The markers are the proof the upgrade finished**: the site marker is written last, after every step has succeeded, and equal markers mean restarts are now inert. `v_database` must also equal the value in `version.php`, but do not rely on it alone, because it reaches its final value early, while later steps are still running. Then log in on the side port once more.
+**The markers are the proof the upgrade finished**: the site marker is written last, after every step has succeeded, and equal markers mean restarts are now inert. `v_database` must also equal the value in `version.php`, but do not rely on it alone, because it reaches its final value early, while later steps are still running.
+
+The upgrade can add background services that are already on: a site older than 7.0.2 gets `Email_Service` this way. **Before you log in**, add those to the settings saved in C2, then turn everything off again:
+
+```
+docker exec appliance-mysql-1 mariadb -uroot -proot -N openemr -e \
+  "SELECT CONCAT('UPDATE background_services SET active = 1 WHERE name = ', QUOTE(name), ';')
+   FROM background_services WHERE active = 1;" >> /mnt/docker/migration/services.sql
+docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
+  "UPDATE background_services SET active = 0;"
+```
+
+Then log in on the side port once more.
 
 If Hop B fails, bring the practice back first: `docker compose -p lightsail start`. The legacy stack is unchanged, and nothing has been entered in the new one. Then stop the new service and investigate; to retry, start again at C1.
 
@@ -437,7 +449,7 @@ Now put the practice's real domain and contact email in the commented `DOMAIN` a
 ```
 grep -E 'DOMAIN:|EMAIL:' docker-compose.yml       # the real values, not example.org
 
-# 2. Background services back to the practice's own settings, saved in C2.
+# 2. Background services back to the practice's own settings, saved in C2 and C4.
 docker exec -i appliance-mysql-1 mariadb -uroot -proot openemr < /mnt/docker/migration/services.sql
 docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
   "SELECT name, active FROM background_services;"     # must match services.sql
