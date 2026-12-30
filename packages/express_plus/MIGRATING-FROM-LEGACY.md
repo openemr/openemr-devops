@@ -2,7 +2,7 @@
 
 This document covers stacks deployed **before November 2025**, which run MySQL 5.7 inside the retired `openemr/mysql-xtrabackup` container. If that describes your instance, the recovery procedure in the current [README](README.md) does not apply to you, and you cannot reach a current appliance by changing image tags.
 
-> **Status:** validated end-to-end on 2026-10-07/08 against a live production practice (~2,500 patients, ~5 GB database, OpenEMR 7.0.3 → 8.4.1, MySQL 5.7.28 → MariaDB 11.8). Practice downtime was approximately nine minutes. The procedure below incorporates every correction that run surfaced. Rehearse on a copy before running it against your own practice regardless.
+> **Status:** validated end-to-end on 2026-10-07/08 against a live production practice (~2,500 patients, ~5 GB database, OpenEMR 7.0.3 → 8.4.1, MySQL 5.7.28 → MariaDB 11.8). The cutover order and the backup sections were revised after that run: the legacy site now stops before the final dump, so practice downtime is longer than the nine minutes that run took (see [Cutover](#cutover-and-hop-b)). The revised order was tested on 2026-12-29 with a small test database, 7.0.3 → 8.5.0, not on a live practice. Rehearse on a copy before running it against your own.
 
 ## Am I affected?
 
@@ -63,6 +63,7 @@ Confirm all of these before touching anything:
 * **Compose v2.** `docker compose version` must work (space, not hyphen). Compose v1 is EOL, names containers differently (`_` vs `-`), and lacks the label-based project operations this guide depends on. Do not install the `docker-compose` 1.x package your distribution may suggest.
 * **Application credentials.** You need an OpenEMR login to validate the migrated site. Infrastructure access alone gets you through the technical verification, but the clinical pass — charts, documents, billing — needs a real user. Arrange this *before* the window, not during it.
 * **The practice informed and idle.** Agree on a window; verify nobody is working at cutover time (procedure below).
+* **Room for the new stack's data.** The new stack keeps `sites/` and its database backups under `/opt/appliance/backups`, the paths the current appliance tooling expects. If `/` is small, put that tree on the data volume first: `mkdir -p /mnt/docker/appliance && ln -s /mnt/docker/appliance /opt/appliance`.
 * **Disk budget: ~2× the database size, not on the root volume.** The dump (larger than the datadir if it holds blob data, thanks to `--hex-blob`) plus a working copy will not fit on a stock 16 GB root. Stage everything on the data volume. The Docker data root is deliberately non-traversable by non-root users — create your staging directory with sudo and keep working as root (or prefix everything); do not loosen the Docker root's permissions.
 * **EBS snapshots of all attached volumes.** In the console, use Create snapshot with resource type **Instance** — one click snapshots every attached volume as a consistency set. Wait for **Completed** before anything destructive. (The console will likely flag these older launches as *Not encrypted*; put "migrate to encrypted volumes" on the post-migration list — these very snapshots can later be copied-with-encryption and swapped in.)
 
@@ -77,11 +78,11 @@ Do not combine the engine change with the version upgrade. Split it:
 
 The payoff for this ordering: Hop A puts the site inside the tooling the project actually validates, so Hop B — the riskier operation — is the one with a rehearsed rollback behind it.
 
-**Build the new stack beside the old one, not over it.** The new stack is its own compose project in its own directory, publishing on side ports (8080/8443), while the legacy stack keeps serving production untouched. Everything up to the cutover is zero-downtime: capture, convert, load, verify, even the Hop B upgrade all happen on the side, and users land on an already-upgraded, already-verified system. The legacy project directory (`~/openemr-devops/packages/lightsail/`, with its `docker-compose.yml → docker-compose.prod.yml` symlink) is **never edited** — it is your rollback definition.
+**Build the new stack beside the old one, not over it.** The new stack is its own compose project in its own directory, publishing on side ports (8080/8443), while the legacy stack keeps serving production untouched. Capture, convert, load, verify and a full rehearsal of the Hop B upgrade all happen on the side with no downtime. The real cutover then repeats the sync and the upgrade with the legacy site stopped, so that nothing entered in the meantime is lost, and users land on an already-upgraded, already-verified system. The legacy project directory (`~/openemr-devops/packages/lightsail/`, with its `docker-compose.yml → docker-compose.prod.yml` symlink) is **never edited** — it is your rollback definition.
 
 ### The version markers cooperate with this
 
-The container's `check_upgrade()` compares `/root/docker-version` in the image against `sites/default/docker-version` in your site, and fires the `fsupgrade` chain only when the image's number is strictly greater. The numbers themselves change between releases (7.0.x images carry `7`; 8.4.1 carries `15`), so do not rely on a lookup table — the invariant is:
+The container's `check_upgrade()` compares `/root/docker-version` in the image against `sites/default/docker-version` in your site, and fires the `fsupgrade` chain only when the image's number is strictly greater. The numbers themselves change between releases (7.0.x images carry `7`; 8.4.1 carries `15`, 8.5.0 carries `16`), so do not rely on a lookup table — the invariant is:
 
 > **Site marker == the image's own `/root/docker-version` ⇒ restarts are inert. Image greater ⇒ the upgrade chain fires once.**
 
@@ -97,7 +98,7 @@ Multi-volume EBS snapshot per Prerequisites. Confirm **Completed** in the consol
 
 ### A2. Take a logical dump
 
-Dump with binary passthrough so no transcoding occurs — the stored bytes are already valid UTF-8, and you want them to arrive unchanged. This also makes the later `sed` safe: row data travels hex-encoded or raw, so text surgery only ever touches DDL.
+Dump with binary passthrough so no transcoding occurs — the stored bytes are already valid UTF-8, and you want them to arrive unchanged. Keep both `--default-character-set=binary` and `--hex-blob`: together they make mysqldump write text columns as hex, so the later `sed` has no row text to alter.
 
 ```
 docker exec lightsail-mysql-1 mysqldump \
@@ -140,31 +141,29 @@ Do this before loading, not after: the old schema is the smallest it will ever b
 
 ```
 cp /mnt/docker/migration/openemr-legacy.sql /mnt/docker/migration/openemr-mb4.sql
-sed -i \
-  -e 's/DEFAULT CHARSET=utf8\([^m]\|$\)/DEFAULT CHARSET=utf8mb4\1/g' \
-  -e 's/CHARACTER SET utf8\([^m]\|$\)/CHARACTER SET utf8mb4\1/g' \
-  -e 's/COLLATE=utf8_/COLLATE=utf8mb4_/g' \
-  -e 's/COLLATE utf8_/COLLATE utf8mb4_/g' \
-  -e 's/character_set_client = utf8 /character_set_client = utf8mb4 /g' \
-  -e 's/DEFINER=[^ ]* //g' \
-  /mnt/docker/migration/openemr-mb4.sql
+LC_ALL=C sed -i -E '/^INSERT INTO /!{
+s/([= ])utf8(mb3)?(_[a-z0-9_]+)?([^a-zA-Z0-9_]|$)/\1utf8mb4\3\4/g
+s/DEFINER=`[^`]*`@`[^`]*`//g
+}' /mnt/docker/migration/openemr-mb4.sql
 ```
 
 Notes on the expressions:
 
-* The `character_set_client` line is required: mysqldump emits `/*!40101 SET character_set_client = utf8 */;` before **every** CREATE TABLE even with `--skip-set-charset`. It is harmless in itself, but without rewriting it the verification below can never reach zero.
+* `/^INSERT INTO /!` skips the row data. mysqldump writes each INSERT on one line, so everything else is schema and metadata.
+* The first substitution covers `utf8` and `utf8mb3` wherever they name a charset or collation, including the `/*!40101 SET character_set_client = utf8 */;` that mysqldump emits before **every** CREATE TABLE even with `--skip-set-charset`.
 * Stripping `DEFINER` avoids restore failures on views/routines/triggers stamped with a MySQL account that will not exist in MariaDB.
 
 Verify — all three, not just the first:
 
 ```
-grep -c 'utf8[^m]' /mnt/docker/migration/openemr-mb4.sql        # expect 0
-grep -c 'CREATE TABLE' /mnt/docker/migration/openemr-mb4.sql    # unchanged from A2
-diff <(grep -o 'INSERT INTO `[^`]*`' /mnt/docker/migration/openemr-legacy.sql | sort | uniq -c) \
-     <(grep -o 'INSERT INTO `[^`]*`' /mnt/docker/migration/openemr-mb4.sql | sort | uniq -c)    # expect no output
+cd /mnt/docker/migration
+grep -av '^INSERT INTO ' openemr-mb4.sql | grep -acE 'utf8(mb3)?([^m]|$)'       # expect 0
+grep -c 'CREATE TABLE' openemr-mb4.sql                                         # unchanged from A2
+cmp <(grep -a '^INSERT INTO ' openemr-legacy.sql) \
+    <(grep -a '^INSERT INTO ' openemr-mb4.sql) && echo rows identical          # expect "rows identical"
 ```
 
-The diff proves the sed touched only DDL: identical INSERT distribution means no row data was altered.
+The last check compares the row data itself, byte for byte.
 
 ### A5. Stand up the side-by-side stack
 
@@ -179,9 +178,10 @@ services:
     restart: unless-stopped
     command: ['mariadbd', '--character-set-server=utf8mb4', '--character-set-collations=utf8mb4=utf8mb4_general_ci']
     environment:
-      MARIADB_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: root
     volumes:
       - databasevolume:/var/lib/mysql
+      - databasebackupvolume:/opt/mysqlbak/host
 
   openemr:
     image: openemr/openemr:7.0.3        # pin to YOUR current version — see marker discussion
@@ -191,7 +191,7 @@ services:
       - "8443:443"
     volumes:
       - sitevolume:/var/www/localhost/htdocs/openemr/sites
-      - logvolume:/var/log
+      - logvolume01:/var/log
       - letsencrypt:/etc/letsencrypt
       - sslvolume:/etc/ssl
     environment:
@@ -209,8 +209,17 @@ services:
 
 volumes:
   databasevolume:
+  databasebackupvolume:
+    driver_opts:
+      type: none
+      device: /opt/appliance/backups/in/mysql
+      o: bind
   sitevolume:
-  logvolume:
+    driver_opts:
+      type: none
+      device: /opt/appliance/backups/in/site
+      o: bind
+  logvolume01:
   letsencrypt:
   sslvolume:
 ```
@@ -219,14 +228,16 @@ Why each choice:
 
 * **`name: appliance`** pins the project in the file, so a forgotten `-p` cannot bind these definitions to the wrong project. (Compose resolves the *file* from the current directory and the *project* from `-p`/`name:`/directory name — they can disagree silently.)
 * **`--character-set-collations=utf8mb4=utf8mb4_general_ci`** is required on MariaDB ≥ 11.5. mysqldump omits COLLATE on tables that used their charset's default, and bare `CHARSET=utf8mb4` then takes the *charset's* default collation — which MariaDB 11.5+ changed to `uca1400_ai_ci`, silently overriding your database-level COLLATE. Without this flag every table loads as uca1400, the verification in A7 fails, and future upgrade SQL that specifies `utf8mb4_general_ci` explicitly would leave you with mixed collations.
+* **Volume names, bind mounts and `MYSQL_ROOT_PASSWORD` match the current appliance package**, so its backup manager can be installed later without changes (see [Moving to the appliance backup tooling](#moving-to-the-appliance-backup-tooling)). Its installer does not read `MARIADB_ROOT_PASSWORD`.
 * **The service stays named `mysql`** because the restored `sqlconf.php` says `$host = 'mysql'` and compose publishes services under their service names per-project. Keep the name, and the restored config connects with zero edits; the two projects' networks are separate, so there is no collision with the legacy stack's `mysql`.
 * **Cert paths get named volumes.** The legacy compose names neither `/etc/letsencrypt` nor `/etc/ssl` — they are image-declared *anonymous* volumes, silently destroyed on container replacement. Name them.
 * **`DOMAIN`/`EMAIL` stay commented out until cutover.** With `DOMAIN` set, the entrypoint runs certbot — which cannot succeed from the side ports — **and a certbot failure exits the container**. The restart policy then loops it, and every lap burns one of Let's Encrypt's five failed validations per account+hostname per hour, potentially locking the domain out of issuance right when cutover needs it.
 * **`MYSQL_USER`/`MYSQL_PASS` must match the restored sqlconf exactly** — they are consulted on every boot (readiness checks, upgrades). **`OE_USER`/`OE_PASS` are fresh-install-only** — set them to throwaway random values so that if the app container ever accidentally starts against an empty sites volume, the resulting fresh install cannot be entered with `admin`/`pass`.
 
-Bring up **the database service only**:
+Create the bind mount directories, then bring up **the database service only**:
 
 ```
+mkdir -p /opt/appliance/backups/in/site /opt/appliance/backups/in/mysql /opt/appliance/backups/out
 cd /mnt/docker/migration/appliance
 docker compose up -d mysql
 until docker exec appliance-mysql-1 mariadb -uroot -proot -e 'SELECT 1' >/dev/null 2>&1; do sleep 2; done; echo ready
@@ -254,10 +265,10 @@ docker exec -i appliance-mysql-1 mariadb -uroot -proot -e \
 
 (Grants live outside the database and survive any later DROP/reload.)
 
-Seed the sites volume:
+Seed the sites directory. Use the bind mount path, not the volume's `Mountpoint`: Docker mounts that only while a container is using it, so files written there beforehand would never be seen.
 
 ```
-APPSITE=$(docker volume inspect appliance_sitevolume -f '{{.Mountpoint}}')
+APPSITE=/opt/appliance/backups/in/site
 tar xzf /mnt/docker/migration/openemr-sites.tar.gz -C $APPSITE
 
 cat $APPSITE/default/docker-version                       # marker intact
@@ -286,7 +297,7 @@ Database level:
 docker exec appliance-mysql-1 mariadb -uroot -proot -N openemr -e "
 SELECT @@version, @@character_set_server;
 SELECT table_collation, COUNT(*) FROM information_schema.tables
- WHERE table_schema='openemr' GROUP BY table_collation;         -- exactly one row: utf8mb4_general_ci
+ WHERE table_schema='openemr' AND table_type='BASE TABLE' GROUP BY table_collation;  -- exactly one row: utf8mb4_general_ci
 SELECT COUNT(*) FROM information_schema.columns
  WHERE table_schema='openemr' AND character_set_name LIKE 'utf8mb3%';  -- 0
 SELECT 'patient_data', COUNT(*) FROM patient_data UNION ALL
@@ -300,45 +311,85 @@ Log in with real credentials: open a patient chart (one with accented or non-Lat
 
 ## Cutover and Hop B
 
-The ordering rule that governs everything: **any final data sync happens before Hop B.** A fresh dump from the legacy stack is old-schema; loading it after the upgrade would destroy the upgrade.
+Two ordering rules govern everything:
 
-### C1. Idle check
+* **The legacy site stops before the final dump.** Anything saved after that dump would be missing from the new stack, with no warning.
+* **The final sync happens before Hop B.** A dump from the legacy stack is old-schema; loading it after the upgrade would destroy the upgrade.
+
+So the practice is down from C1 until C5 finishes: a dump, a load, the upgrade and your checks. **Rehearse first and time it.** Run C2 through C4 once while the legacy site is still serving, then start again at C1 for the real cutover. C2 resets the new stack, so the rehearsal leaves nothing behind. For the ~5 GB validation database, a rehearsed sync took ~15 minutes and the upgrade ~4 minutes before Apache started. Book the window from your own rehearsal, not from those numbers.
+
+### C1. Idle check, then stop the legacy site
 
 ```
 docker exec lightsail-mysql-1 mysql -uroot -p<rootpw> -N openemr -e \
   "SELECT MAX(id) FROM log; SELECT MAX(date) FROM form_encounter;"
 ```
 
-Compare against what your A2 dump captured — **not** against the new stack, whose `log` your own staging logins have inflated. If the legacy side advanced, inspect before concluding someone is working: the `comments` column is base64 — decode a sample. An abandoned browser tab generates hours of `dated_reminders` polling and ends in a forced-timeout logout; that is idle in fact despite the row count. Re-sync regardless: the final dump should be authoritative, not reasoned-about.
+Run it twice, a few minutes apart, to see whether anyone is still working. If `log` advances, inspect before concluding someone is: the `comments` column is base64 — decode a sample. An abandoned browser tab generates hours of `dated_reminders` polling and ends in a forced-timeout logout; that is idle in fact despite the row count.
 
-### C2. Final sync (if anything drifted)
+Then stop the legacy application. Its database stays up for the dump:
 
-Repeat A2's dump (fresh file), A4's **full** sed including the `character_set_client` expression, then on the new stack: readiness poll, `DROP DATABASE openemr; CREATE DATABASE ... COLLATE utf8mb4_general_ci;`, load, re-verify counts. Re-run the sites tree diff and copy across any files the legacy side gained. Rehearsed, this is ~15 minutes.
+```
+docker update --restart unless-stopped lightsail-openemr-1 lightsail-mysql-1
+docker compose -p lightsail stop openemr
+```
+
+The `docker update` first matters because the legacy compose sets `restart: always`, and an *always*-container that was manually stopped **resurrects on daemon restart** — a 3 AM host reboot would bring the old stack back up to fight the new one for ports 80/443. `unless-stopped` stays down.
+
+**Until users are on the new stack, you can back out with nothing lost:** `docker compose -p lightsail start`.
+
+### C2. Final sync
+
+Always do this, even if nothing seems to have changed. Remove the new application container first, so it cannot write while you replace its data and Hop B starts from a clean one:
+
+```
+cd /mnt/docker/migration/appliance
+docker compose rm -sf openemr
+```
+
+1. Repeat A2's dump to a fresh file, and A4's `sed` and all three checks on a copy of it.
+2. Reload the database: readiness poll, `DROP DATABASE openemr;`, then A6's `CREATE DATABASE` and load. The grants survive.
+3. Replace the sites tree with an exact copy, which also puts the old version marker back:
+
+```
+set -o pipefail
+SITEVOL=$(docker volume inspect lightsail_sitevolume -f '{{.Mountpoint}}')
+APPSITE=/opt/appliance/backups/in/site
+find $APPSITE -mindepth 1 -delete
+tar cf - -C $SITEVOL . | tar xf - -C $APPSITE
+diff <(find $SITEVOL -type f | sed "s|$SITEVOL||" | sort) \
+     <(find $APPSITE -type f | sed "s|$APPSITE||" | sort)  # expect empty
+```
+
+4. Compare row counts between the two databases. With the legacy site stopped they must match exactly.
 
 ### C3. Hop B rollback point
 
 ```
+set -o pipefail
 docker exec appliance-mysql-1 mariadb-dump -uroot -proot \
   --single-transaction --routines --triggers --events openemr | gzip \
-  > /mnt/docker/migration/openemr-hopA-verified.sql.gz
+  > /mnt/docker/migration/openemr-hopA-verified.sql.gz && echo dump ok
+zcat /mnt/docker/migration/openemr-hopA-verified.sql.gz | tail -1     # expect "Dump completed"
 ```
+
+Do not continue without both lines. Without `pipefail`, a failed dump still leaves a valid but useless `.gz`.
 
 ### C4. Hop B — on the side ports
 
-Users will land on an already-upgraded, already-verified stack; the upgrade itself costs zero production downtime.
-
 ```
-sed -i 's|openemr/openemr:7.0.3|openemr/openemr:<current>|' docker-compose.yml
+sed -i 's|image: openemr/openemr:[^ ]*|image: openemr/openemr:<current>|' docker-compose.yml
+grep 'image: openemr/' docker-compose.yml       # confirm the new tag
 docker compose up -d openemr
 docker compose logs -f openemr
 ```
 
 What to expect: the pull, then `check_upgrade()` sees the image marker above the site marker and runs the `fsupgrade` chain — `sql_upgrade` stepping through every intermediate release. Two things about how this *looks*:
 
-* **It is long and it is quiet.** A multi-major upgrade on a ~5 GB database ran ~4 minutes before Apache in the validation run (the 8.4.x entrypoint prints `[TIMING]` lines — a normal non-upgrade boot is ~10 s for comparison). Individual ALTERs on large tables sit silent for a minute or more. Silence with the container Up is work.
+* **It is long and it is quiet.** A multi-major upgrade on a ~5 GB database ran ~4 minutes before Apache in the validation run, and a nearly empty test database took about as long (the 8.4.x entrypoint prints `[TIMING]` lines — a normal non-upgrade boot is ~10 s for comparison). Individual ALTERs on large tables sit silent for a minute or more. Silence with the container Up is work.
 * **It looks like a loop and usually isn't.** The chain prints a near-identical block per version plus walls of `Skipping section #IfMissingColumn ...` lines — that is the idempotent-upgrade machinery confirming guards, not repetition. Before concluding it is looping, check `docker inspect -f '{{.RestartCount}}' <container>` and grep-count a chain line that should appear once. (And if it genuinely did re-run: the upgrade SQL's guards make second passes skip what the first applied — it is not corrupting anything.)
 
-As of 8.4.0, the upgrade scripts abort loudly on failure rather than continuing past errors. Verify the destination as well as the journey:
+As of 8.4.0, the upgrade scripts abort loudly on failure rather than continuing past errors. Wait for `Starting Apache!`, then verify the destination as well as the journey:
 
 ```
 docker exec appliance-openemr-1 cat /var/www/localhost/htdocs/openemr/sites/default/docker-version
@@ -347,19 +398,18 @@ docker exec appliance-mysql-1 mariadb -uroot -proot -N openemr -e "SELECT v_majo
 docker exec appliance-openemr-1 grep '\$v_database' /var/www/localhost/htdocs/openemr/version.php
 ```
 
-The `v_database` in the table must **equal** the value in `version.php` — that equality is the proof the schema upgrade ran to completion. Marker equality is the proof restarts are now inert. Then log in on the side port once more.
+**The markers are the proof the upgrade finished**: the site marker is written last, after every step has succeeded, and equal markers mean restarts are now inert. `v_database` must also equal the value in `version.php`, but do not rely on it alone, because it reaches its final value early, while later steps are still running. Then log in on the side port once more.
 
-If Hop B fails: stop the service, reload the C3 dump, revert the tag, investigate. The legacy stack has been serving production untouched the whole time.
+If Hop B fails, bring the practice back first: `docker compose -p lightsail start`. The legacy stack is unchanged, and nothing has been entered in the new one. Then stop the new service and investigate; to retry, start again at C1.
 
-### C5. The flip (~10 minutes of downtime — do not start unless you can finish)
+### C5. The flip
 
 ```
-# 1. Make "stopped" survive reboots, then stop the legacy stack.
-docker update --restart unless-stopped lightsail-openemr-1 lightsail-mysql-1
+# 1. Stop the rest of the legacy stack.
 docker compose -p lightsail stop
 ```
 
-Use **`stop`, never `down`**, at cutover: `stop` leaves the containers whole, so rollback is `docker compose -p lightsail start` — seconds, no recreation. The `docker update` first matters because the legacy compose sets `restart: always`, and an *always*-container that was manually stopped **resurrects on daemon restart** — a 3 AM host reboot would bring the old stack back up to fight the new one for ports 80/443. `unless-stopped` stays down. (`down` — without `-v`, ever — is for decommission weeks later. These label-based `-p` operations work from any directory under compose v2.)
+Use **`stop`, never `down`**, at cutover: `stop` leaves the containers whole, so rollback is to stop the new `openemr` service and run `docker compose -p lightsail start` — seconds, no recreation. Once users have entered data in the new stack, rolling back loses that data. (`down` — without `-v`, ever — is for decommission weeks later. These label-based `-p` operations work from any directory under compose v2.)
 
 ```
 # 2. Real ports, DOMAIN back on, recreate.
@@ -386,28 +436,41 @@ Markers are equal, so no upgrade fires; certbot now has a real port 80 and (if D
 ```bash
 #!/bin/bash
 # Interim post-migration backup: dumps the new DB, ships via duplicity.
-# Replace with mariadb-backup-manager when convenient.
+# Replace with the appliance backup tooling when convenient.
 set -e
 STAGING=/mnt/docker/migration/nightly
 mkdir -p $STAGING
 docker exec appliance-mysql-1 mariadb-dump -uroot -proot \
   --single-transaction --routines --triggers --events openemr > $STAGING/openemr-nightly.sql
-S3=$(cat /root/.cloud-s3.txt)
-KMS=$(cat /root/.cloud-kms.txt)
-PASSPHRASE=$(aws s3 cp s3://$S3/Backup/passphrase.txt - --sse aws:kms --sse-kms-key-id $KMS)
-export PASSPHRASE
-duplicity --full-if-older-than 9D --include $STAGING \
-  --include $(docker volume inspect appliance_sitevolume -f '{{.Mountpoint}}') \
-  --exclude '**' / boto3+s3://$S3/Backup/appliance
-duplicity remove-all-but-n-full 2 --force boto3+s3://$S3/Backup/appliance
+SITES=/opt/appliance/backups/in/site
+
+if [[ -f /root/cloud-backups-enabled ]]; then
+  S3=$(cat /root/.cloud-s3.txt)
+  KMS=$(cat /root/.cloud-kms.txt)
+  PASSPHRASE=$(aws s3 cp s3://$S3/Backup/passphrase.txt - --sse aws:kms --sse-kms-key-id $KMS)
+  export PASSPHRASE
+  TARGET=boto3+s3://$S3/Backup/appliance
+  ENCRYPTION=
+else
+  # On this instance only: copy it elsewhere yourself.
+  mkdir -p /root/backups/appliance
+  TARGET=file:///root/backups/appliance
+  ENCRYPTION=--no-encryption
+fi
+
+duplicity $ENCRYPTION --full-if-older-than 9D --include $STAGING --include $SITES \
+  --exclude '**' / $TARGET
+duplicity remove-all-but-n-full 2 --force $TARGET
 ```
 
   Details that matter, each learned the hard way:
   * **Dump raw, not gzipped.** Gzip output is not rsyncable — a few changed rows shift every later byte and duplicity ships ~the whole file nightly (a ~450 MB "incremental" of a quiet night, observed). Raw .sql deltas down to what actually changed; duplicity's gpg stage compresses each volume anyway, and a restore loses the gunzip step. Budget staging disk at database size. (Second-best: `gzip --rsyncable`.)
   * **The target nests under `Backup/`** because the CloudFormation `WebserverRole` allows `s3:PutObject` on `Backup/*` only — a sibling prefix gets AccessDenied. Prefix separation inside `Backup/` is sufficient: duplicity retention is per-target-URL and never evaluates the legacy chains sitting above it (nor vice versa), so the final pre-migration archives age on *your* schedule.
   * **No key setup is needed** — the exported PASSPHRASE puts duplicity in symmetric-gpg mode, the same mechanism the legacy chain used; a new prefix inherits it with zero keyring work.
-  * **Run it once by hand** and confirm a full lands in the new prefix before trusting the night.
-* Verify the migration artifacts (legacy dump, hopA dump, post-flip dump, sites tarball) are off-box, then delete the uncompressed working copies to reclaim disk.
+  * **The recovery stack cannot restore these archives.** It expects the appliance's own backup format. Until you have moved to that tooling, recovery means launching a new stack and loading the dump and `sites/` tree by hand.
+  * **Without S3, the backups stay on the instance.** The script then writes to `/root/backups/appliance`, next to the legacy chain. Copy them somewhere else.
+  * **Run it once by hand** and confirm a full lands in the target before trusting the night.
+* Verify the migration artifacts (legacy dump, hopA dump, post-flip dump, sites tarball) are off-box, then delete the uncompressed working copies to reclaim disk. Keep the `appliance` project directory: it holds the running stack's compose file.
 
 **Next morning — verify the backup actually ran, in three layers (the logs are the least reliable layer):**
 
@@ -417,12 +480,55 @@ duplicity remove-all-but-n-full 2 --force boto3+s3://$S3/Backup/appliance
 
 **Within days/weeks:**
 
-* Swap the interim script for `mariadb-backup-manager` per the appliance package, and rehearse a restore.
+* [Move to the appliance backup tooling](#moving-to-the-appliance-backup-tooling), and rehearse a restore.
 * Rotate the database root password off the package default.
 * Close any staging ports opened in the security group; remove any orphaned partial uploads from failed prefix attempts.
 * Plan the move to encrypted EBS volumes (copy the pre-migration snapshots with encryption enabled, swap volumes in a maintenance window).
 * Pick a legacy decommission date. Until then the stopped stack is your deep rollback. At decommission: `docker compose -p lightsail down` — **never `-v`** — and retain the volumes, the stack's KMS key, and the S3 archives for as long as your records-retention policy requires. Deleting the KMS key renders the retained archives and final snapshots permanently undecryptable, which for a covered entity is a retention violation, not a cleanup step.
 * Keep the A2 logical dump permanently, independent of everything else.
+
+## Moving to the appliance backup tooling
+
+Do this once the new stack has settled. Until then your backups cannot be restored by the recovery stack.
+
+1. **Get a second copy of this repository.** Do not pull in the old one, which holds your legacy compose file.
+
+   ```
+   git clone --single-branch https://github.com/openemr/openemr-devops.git /root/openemr-devops-current
+   ```
+
+2. **Install the backup agent** as the appliance's `launch.sh` does, then run a first backup:
+
+   ```
+   cd /root/openemr-devops-current/utilities/mariadb-backup-manager
+   chmod a+x *.sh
+   ./install.sh -p appliance --cycles 2 --incrementals 6
+   ./backup.sh
+   ls /opt/appliance/backups/in/mysql       # expect a .gz and a .manifest
+   ```
+
+   The agent lives inside the database container. Rerun `install.sh` whenever that container is recreated.
+
+3. **Move the legacy archives out of the way (S3 stacks).** The appliance script writes to `Backup/` itself, where the legacy chains are. Left there, each new full backup deletes an old legacy one. And if the last legacy full is under seven days old, duplicity refuses to add to it, because the source directory differs, and nothing is backed up at all.
+
+   ```
+   S3=$(cat /root/.cloud-s3.txt); KMS=$(cat /root/.cloud-kms.txt)
+   aws s3 mv s3://$S3/Backup/ s3://$S3/Backup/legacy/ --recursive \
+     --exclude '*' --include 'duplicity-*' --sse aws:kms --sse-kms-key-id $KMS --dryrun
+   ```
+
+   Check that the list holds only `duplicity-*` files, then run it again without `--dryrun`. Leave `passphrase.txt` where it is: old and new archives both need it.
+
+4. **Replace the interim cron script**, pointing it at the second copy:
+
+   ```
+   sed 's|/root/openemr-devops/|/root/openemr-devops-current/|' \
+     /root/openemr-devops-current/packages/appliance/backup.sh > /etc/cron.daily/duplicity-backups
+   chmod 755 /etc/cron.daily/duplicity-backups
+   /etc/cron.daily/duplicity-backups
+   ```
+
+   Confirm that a full backup lands, then rehearse a restore into a recovery stack before you rely on it.
 
 ## Support
 

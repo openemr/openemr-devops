@@ -1,6 +1,6 @@
 # OpenEMR Cloud Express Plus
 
-This process will install a fully-functional, secured, preconfigured OpenEMR 8.4.1 instance on an AWS Ubuntu server (and several other Amazon services), providing an embedded MySQL server and rotated, automatic backups of all OpenEMR configuration and health information.
+This process will install a fully-functional, secured, preconfigured OpenEMR 8.5.0 instance on an AWS Ubuntu server (and several other Amazon services), providing an embedded MariaDB server and rotated, automatic backups of all OpenEMR configuration and health information.
 
 ## Installation
 
@@ -9,7 +9,7 @@ This process will install a fully-functional, secured, preconfigured OpenEMR 8.4
 We offer an AWS CloudFormation template, which slightly increases the billable AWS resources past a single server (expected additional outlay: $2-$5/mo) but offers HIPAA eligibility, backups uploaded daily to S3, CloudTrail auditing, and AWS KMS encryption of all Protected Health Information at all steps of its lifecycle.
 
 1. Be sure you have a valid [EC2 keypair](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-key-pairs.html) for the region you're planning to launch your instance in.
-2. Click [here](https://console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/new?stackName=OpenEMR&templateURL=https://s3.amazonaws.com/openemr-cfn-useast1/OpenEMR-Express-Plus.json) to launch in `us-east-1` (North Virginia), or submit our template `https://s3.amazonaws.com/openemr-cfn-useast1/OpenEMR-Express-Plus.json` to CloudFormation in the region you'd prefer instead.   
+2. Open the [OpenEMR CloudFormation template](https://console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/new?stackName=OpenEMR&templateURL=https://s3.amazonaws.com/openemr-cfn-useast1/OpenEMR-Express-Plus.json) to launch in `us-east-1` (North Virginia), or submit our template `https://s3.amazonaws.com/openemr-cfn-useast1/OpenEMR-Express-Plus.json` to CloudFormation in the region you'd prefer instead.   
 3. Enter your primary key, your Express instance size, and the amount of storage to reserve for your practice.
 4. Proceed and launch.
 5. Once CloudFormation finishes the stack, you may log in to the IP given in the ``Output`` tab.
@@ -37,19 +37,20 @@ b. For AWS customers that are HIPAA covered entities, OpenEMR Express Plus must 
 
 ### Backups
 
-Duplicity is installed to the host machine to manage and rotate backups, sending encrypted backups to a KMS-managed Amazon S3 bucket allocated by CloudFormation. `/etc/cron.daily/duplicity-backups` holds the daily backup process that snapshots both the MySQL database, the OpenEMR configuration, and any patient documents that have been created.
+Duplicity is installed to the host machine to manage and rotate backups, sending encrypted backups to a KMS-managed Amazon S3 bucket allocated by CloudFormation. `/etc/cron.daily/duplicity-backups` holds the daily backup process that snapshots the MariaDB database, the OpenEMR configuration, and any patient documents that have been created.
 
-Full backups are made every seven days, with incrementals for the other days. The Duplicity backups encompass the MySQL database backups.
+Full backups are made every seven days, with incrementals for the other days. The Duplicity backups encompass the MariaDB database backups.
 
 #### Recovering from Backup
 
 It is recommended, in the strongest possible terms, that you familiarize yourself with the recovery process as soon as possible.
 
-1. As root, launch `/root/openemr-devops/packages/appliance/restore.sh`, and carefully read the warning it supplies you.
-2. Take the actions it suggests &mdash; make an image snapshot if possible &mdash; and then, once ready, run the script as instructed.
-3. Duplicity will retrieve and unpack the database backups it's holding, the OpenEMR configuration directory, and any patient documents that have been saved.
-4. The MariaDB recovery agent will apply the most recent full backup and all the daily incrementals.
-5. Your appliance will restart into the restored state.
+1. If you are restoring a local backup that is no longer on the instance, place the compressed backup archive bundle in `/opt/appliance/backups/out`. Stacks with S3 backups skip this; the script fetches the archives itself.
+2. As root, launch `/root/openemr-devops/packages/appliance/restore.sh`, and carefully read the warning it supplies you.
+3. Take the actions it suggests &mdash; make an image snapshot if possible &mdash; and then, once ready, run the script as instructed.
+4. Duplicity will retrieve and unpack the database backups it's holding, the OpenEMR configuration directory, and any patient documents that have been saved.
+5. The MariaDB recovery agent will apply the most recent full backup and all the daily incrementals.
+6. Your appliance will restart into the restored state.
 
 See [the MariaDB backup manager](/utilities/mariadb-backup-manager) for more information about the database recovery process.
 
