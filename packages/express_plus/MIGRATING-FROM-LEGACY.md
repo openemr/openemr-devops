@@ -280,6 +280,15 @@ diff <(find $SITEVOL -type f | sed "s|$SITEVOL||" | sort) \
 
 Ownership from tar's preservation is sufficient — the entrypoint chowns the tree to its web user and normalizes permissions on every start.
 
+Turn off the background services in this copy **before the app first starts**:
+
+```
+docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
+  "UPDATE background_services SET active = 0;"
+```
+
+The copy has the practice's real settings, and any logged-in browser tab runs these services. Left on, the copy can download and acknowledge incoming Direct messages, which the live site then never gets, and send queued email and claims a second time. For the same reason, do not send anything or save **Administration > Config** while testing in the copy: saving Config can turn a service back on.
+
 First app start, watched live:
 
 ```
@@ -316,7 +325,7 @@ Two ordering rules govern everything:
 * **The legacy site stops before the final dump.** Anything saved after that dump would be missing from the new stack, with no warning.
 * **The final sync happens before Hop B.** A dump from the legacy stack is old-schema; loading it after the upgrade would destroy the upgrade.
 
-So the practice is down from C1 until C5 finishes: a dump, a load, the upgrade and your checks. **Rehearse first and time it.** Run C2 through C4 once while the legacy site is still serving, then start again at C1 for the real cutover. C2 resets the new stack, so the rehearsal leaves nothing behind. For the ~5 GB validation database, a rehearsed sync took ~15 minutes and the upgrade ~4 minutes before Apache started. Book the window from your own rehearsal, not from those numbers.
+So the practice is down from C1 until C5 finishes: a dump, a load, the upgrade and your checks. **Rehearse first and time it.** Run C2 through C4 once while the legacy site is still serving, then start again at C1 for the real cutover. C2 resets the new stack, so the rehearsal leaves nothing behind. It also turns the background services off, in the rehearsal and in the real cutover; only C5 turns them back on. For the ~5 GB validation database, a rehearsed sync took ~15 minutes and the upgrade ~4 minutes before Apache started. Book the window from your own rehearsal, not from those numbers.
 
 ### C1. Idle check, then stop the legacy site
 
@@ -349,7 +358,19 @@ docker compose rm -sf openemr
 
 1. Repeat A2's dump to a fresh file, and A4's `sed` and all three checks on a copy of it.
 2. Reload the database: readiness poll, `DROP DATABASE openemr;`, then A6's `CREATE DATABASE` and load. The grants survive.
-3. Replace the sites tree with an exact copy, which also puts the old version marker back:
+3. Save the practice's background service settings for C5, then turn the services off in the new stack, as in A6. Your test login in C4 would otherwise collect Direct messages that are lost if you then back out.
+
+```
+docker exec lightsail-mysql-1 mysql -uroot -p<rootpw> -N openemr -e \
+  "SELECT CONCAT('UPDATE background_services SET active = ', active, ' WHERE name = ', QUOTE(name), ';')
+   FROM background_services;" > /mnt/docker/migration/services.sql
+cat /mnt/docker/migration/services.sql       # one UPDATE per service
+
+docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
+  "UPDATE background_services SET active = 0;"
+```
+
+4. Replace the sites tree with an exact copy, which also puts the old version marker back:
 
 ```
 set -o pipefail
@@ -361,7 +382,7 @@ diff <(find $SITEVOL -type f | sed "s|$SITEVOL||" | sort) \
      <(find $APPSITE -type f | sed "s|$APPSITE||" | sort)  # expect empty
 ```
 
-4. Compare row counts between the two databases. With the legacy site stopped they must match exactly.
+5. Compare row counts between the two databases. With the legacy site stopped they must match exactly.
 
 ### C3. Hop B rollback point
 
@@ -409,14 +430,19 @@ If Hop B fails, bring the practice back first: `docker compose -p lightsail star
 docker compose -p lightsail stop
 ```
 
-Use **`stop`, never `down`**, at cutover: `stop` leaves the containers whole, so rollback is to stop the new `openemr` service and run `docker compose -p lightsail start` — seconds, no recreation. Once users have entered data in the new stack, rolling back loses that data. (`down` — without `-v`, ever — is for decommission weeks later. These label-based `-p` operations work from any directory under compose v2.)
+Use **`stop`, never `down`**, at cutover: `stop` leaves the containers whole, so rollback is to stop the new `openemr` service and run `docker compose -p lightsail start` — seconds, no recreation. Once the background services are back on (step 2 below) or users have entered data in the new stack, rolling back loses what it has received. (`down` — without `-v`, ever — is for decommission weeks later. These label-based `-p` operations work from any directory under compose v2.)
 
 Now put the practice's real domain and contact email in the commented `DOMAIN` and `EMAIL` lines of `docker-compose.yml`. The example values would make certbot fail and the container loop. If the practice has no domain, leave both lines commented out and drop the last two expressions from the `sed` below.
 
 ```
 grep -E 'DOMAIN:|EMAIL:' docker-compose.yml       # the real values, not example.org
 
-# 2. Real ports, DOMAIN back on, recreate.
+# 2. Background services back to the practice's own settings, saved in C2.
+docker exec -i appliance-mysql-1 mariadb -uroot -proot openemr < /mnt/docker/migration/services.sql
+docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
+  "SELECT name, active FROM background_services;"     # must match services.sql
+
+# 3. Real ports, DOMAIN back on, recreate.
 sed -i 's/"8080:80"/"80:80"/; s/"8443:443"/"443:443"/; s/^\( *\)# DOMAIN:/\1DOMAIN:/; s/^\( *\)# EMAIL:/\1EMAIL:/' docker-compose.yml
 docker compose up -d openemr
 docker compose logs -f openemr
@@ -446,7 +472,8 @@ STAGING=/mnt/docker/migration/nightly
 mkdir -p $STAGING
 docker exec appliance-mysql-1 mariadb-dump -uroot -proot \
   --single-transaction --routines --triggers --events openemr > $STAGING/openemr-nightly.sql
-SITES=/opt/appliance/backups/in/site
+# duplicity does not follow symlinks, and /opt/appliance may be one.
+SITES=$(readlink -f /opt/appliance/backups/in/site)
 
 if [[ -f /root/cloud-backups-enabled ]]; then
   S3=$(cat /root/.cloud-s3.txt)
@@ -464,6 +491,11 @@ fi
 
 duplicity $ENCRYPTION --full-if-older-than 9D --include $STAGING --include $SITES \
   --exclude '**' / $TARGET
+
+# Stop here, before old backups are pruned, if no patient documents are in the archive.
+echo "Patient documents in the archive:"
+duplicity list-current-files $ENCRYPTION $TARGET | grep -cE '/documents/(.*/)?[0-9]+/.'
+
 duplicity remove-all-but-n-full 2 --force $TARGET
 ```
 
@@ -473,7 +505,7 @@ duplicity remove-all-but-n-full 2 --force $TARGET
   * **No key setup is needed** — the exported PASSPHRASE puts duplicity in symmetric-gpg mode, the same mechanism the legacy chain used; a new prefix inherits it with zero keyring work.
   * **The recovery stack cannot restore these archives.** It expects the appliance's own backup format. Until you have moved to that tooling, recovery means launching a new stack and loading the dump and `sites/` tree by hand.
   * **Without S3, the backups stay on the instance.** The script then writes to `/root/backups/appliance`, next to the legacy chain. Copy them somewhere else.
-  * **Run it once by hand** and confirm a full lands in the target before trusting the night.
+  * **Run it once by hand** and confirm a full lands in the target before trusting the night. The count of patient documents it prints must be close to what `find /opt/appliance/backups/in/site/*/documents | grep -cE '/documents/(.*/)?[0-9]+/.'` prints. If the count is 0, the script stops with an error: the archive has the database but no documents.
 * Verify the migration artifacts (legacy dump, hopA dump, post-flip dump, sites tarball) are off-box, then delete the uncompressed working copies to reclaim disk. Keep the `appliance` project directory: it holds the running stack's compose file.
 
 **Next morning — verify the backup actually ran, in three layers (the logs are the least reliable layer):**
