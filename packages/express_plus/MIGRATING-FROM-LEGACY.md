@@ -411,7 +411,11 @@ docker compose -p lightsail stop
 
 Use **`stop`, never `down`**, at cutover: `stop` leaves the containers whole, so rollback is to stop the new `openemr` service and run `docker compose -p lightsail start` — seconds, no recreation. Once users have entered data in the new stack, rolling back loses that data. (`down` — without `-v`, ever — is for decommission weeks later. These label-based `-p` operations work from any directory under compose v2.)
 
+Now put the practice's real domain and contact email in the commented `DOMAIN` and `EMAIL` lines of `docker-compose.yml`. The example values would make certbot fail and the container loop. If the practice has no domain, leave both lines commented out and drop the last two expressions from the `sed` below.
+
 ```
+grep -E 'DOMAIN:|EMAIL:' docker-compose.yml       # the real values, not example.org
+
 # 2. Real ports, DOMAIN back on, recreate.
 sed -i 's/"8080:80"/"80:80"/; s/"8443:443"/"443:443"/; s/^\( *\)# DOMAIN:/\1DOMAIN:/; s/^\( *\)# EMAIL:/\1EMAIL:/' docker-compose.yml
 docker compose up -d openemr
@@ -420,7 +424,7 @@ docker compose logs -f openemr
 
 Markers are equal, so no upgrade fires; certbot now has a real port 80 and (if DNS already points at this instance) issues cleanly — the validation run's whole boot was ~10 seconds, certificate included, with renewal scheduled by the image.
 
-**If certbot fails here** (most likely a rate limit from earlier failed attempts): the container will exit and loop. Deploy the parachute — stop the service, re-comment DOMAIN/EMAIL, `up -d`: the practice is live on the self-signed certificate within a minute, fully functional, only the browser warning differs. Restore DOMAIN and recreate an hour later.
+**If certbot fails here** (most likely a rate limit from earlier failed attempts): the container will exit and loop. Deploy the parachute — stop the service, re-comment DOMAIN/EMAIL, `up -d`: the practice is live on the self-signed certificate within a minute, fully functional, only the browser warning differs. Uncomment the same two lines and recreate an hour later.
 
 ### C6. Confirm from the outside
 
@@ -481,7 +485,7 @@ duplicity remove-all-but-n-full 2 --force $TARGET
 **Within days/weeks:**
 
 * [Move to the appliance backup tooling](#moving-to-the-appliance-backup-tooling), and rehearse a restore.
-* Rotate the database root password off the package default.
+* [Change the database root password](#changing-the-database-root-password) from the package default. Both backup methods store it.
 * Close any staging ports opened in the security group; remove any orphaned partial uploads from failed prefix attempts.
 * Plan the move to encrypted EBS volumes (copy the pre-migration snapshots with encryption enabled, swap volumes in a maintenance window).
 * Pick a legacy decommission date. Until then the stopped stack is your deep rollback. At decommission: `docker compose -p lightsail down` — **never `-v`** — and retain the volumes, the stack's KMS key, and the S3 archives for as long as your records-retention policy requires. Deleting the KMS key renders the retained archives and final snapshots permanently undecryptable, which for a covered entity is a retention violation, not a cleanup step.
@@ -529,6 +533,23 @@ Do this once the new stack has settled. Until then your backups cannot be restor
    ```
 
    Confirm that a full backup lands, then rehearse a restore into a recovery stack before you rely on it.
+
+## Changing the database root password
+
+Both the interim script and the backup agent keep their own copy of this password, so changing it only in the database stops the backups.
+
+1. Change it in the database:
+
+   ```
+   docker exec -it appliance-mysql-1 mariadb -uroot -p -e \
+     "ALTER USER 'root'@'%' IDENTIFIED BY '<new>', 'root'@'localhost' IDENTIFIED BY '<new>';"
+   ```
+
+2. Put the new password in `docker-compose.yml`, in both `MYSQL_ROOT_PASSWORD` (the `mysql` service) and `MYSQL_ROOT_PASS` (the `openemr` service), then run `docker compose up -d`.
+3. Update the backup you are using:
+   * **Interim script:** replace `-proot` in `/etc/cron.daily/duplicity-backups`, and make the file readable by root only (`chmod 700`).
+   * **Appliance tooling:** rerun `./install.sh -p appliance --cycles 2 --incrementals 6`. It reads the new password from the recreated container.
+4. Run `/etc/cron.daily/duplicity-backups` by hand and confirm that a new archive lands.
 
 ## Support
 
