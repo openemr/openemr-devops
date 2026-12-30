@@ -79,15 +79,18 @@ For future Bash sessions, add this line once to `~/.bashrc`:
 source ~/bin/openemr-cmd-completion.bash
 ```
 
+After replacing an older completion script, start a new Bash session so the
+previous session's Tab binding is cleared.
+
 Use `~/.local/bin` instead of `~/bin` if that is where you installed the scripts.
 No extra completion package is required.
 
-Press Tab to complete a unique match, or Tab twice to list matches. For example,
-`openemr-cmd dev-` followed by two Tabs displays:
+Press Tab to complete a unique match, or Tab twice to list matches using Bash's
+usual display. For example:
 
 ```text
-dev-reset                   To reset OpenEMR only
-dev-install                 To install OpenEMR (reset needs to be run prior)
-dev-reset-install           To reset and reinstall OpenEMR
-dev-reset-install-demodata  To reset and reinstall OpenEMR with demo data
+openemr-cmd unit-t<Tab>                  -> unit-test
+openemr-cmd wt <Tab><Tab>                -> worktree actions
+openemr-cmd wt add --base <Tab><Tab>     -> local branches, remote refs, tags
+openemr-cmd -d <Tab><Tab>                -> running containers
 ```

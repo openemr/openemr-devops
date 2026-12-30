@@ -18,7 +18,7 @@ set -euo pipefail
 #################################################################################################
 
 # Increment the version when modify script
-VERSION="1.0.57"
+VERSION="1.0.58"
 
 # ============================================================================
 # WORKTREE STATE MANAGEMENT
@@ -2171,47 +2171,21 @@ show_help() {
 }
 
 cmd_completion_data() {
-    # Description topics emit name<TAB>description; other topics emit names.
+    # Derive candidate names from the existing help text.
     case "${1:-}" in
-        commands|command-descriptions)
-            show_help | awk -v topic="$1" '
-                function emit(name, description) {
-                    if (!seen[name]++) {
-                        if (topic == "command-descriptions") print name "\t" description
-                        else print name
-                    }
-                }
+        commands)
+            show_help | awk '
                 /^  [[:alnum:]-]+([,[:space:]]|$)/ {
-                    command = $1
-                    sub(/,$/, "", command)
-                    description = $0
-                    sub(/^  [^[:space:]]+[[:space:]]+/, "", description)
-                    if ($1 ~ /,$/) sub(/^[^[:space:]]+[[:space:]]+/, "", description)
-                    while (sub(/^(<[^>]+>|\[[^]]+\])[[:space:]]*/, "", description)) {}
-                    if (command == "worktree") description = "Manage Git worktrees"
-                    emit(command, description)
-                    if ($1 ~ /,$/) emit($2, description)
+                    name = $1
+                    sub(/,$/, "", name)
+                    if (!seen[name]++) print name
+                    if ($1 ~ /,$/ && !seen[$2]++) print $2
                 }'
             ;;
-        worktree-commands|worktree-descriptions)
-            show_help | awk -v topic="$1" '
-                function emit(name, description) {
-                    if (topic == "worktree-descriptions") print name "\t" description
-                    else print name
-                }
+        worktree-commands)
+            show_help | awk '
                 /^  worktree / {
-                    name = $2
-                    description = $0
-                    sub(/^  worktree [^[:space:]]+[[:space:]]+/, "", description)
-                    while (sub(/^(<[^>]+>|\[[^]]+\])[[:space:]]*/, "", description)) {}
-                    if (description == "") pending = name
-                    else emit(name, description)
-                    next
-                }
-                pending != "" && /^ +[^[:space:]]/ {
-                    sub(/^ +/, "")
-                    emit(pending, $0)
-                    pending = ""
+                    if (!seen[$2]++) print $2
                 }'
             ;;
         environments)

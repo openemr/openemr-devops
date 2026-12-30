@@ -13,6 +13,8 @@ setup() {
     oc_init_repo "${OPENEMR_ROOT}"
     git -C "${OPENEMR_ROOT}" branch feature/alpha
     git -C "${OPENEMR_ROOT}" branch feature/beta
+    git -C "${OPENEMR_ROOT}" config tag.gpgsign false
+    git -C "${OPENEMR_ROOT}" config tag.forceSignAnnotated false
     git -C "${OPENEMR_ROOT}" tag release-test
     printf '%s\n' '{"feature/alpha":{},"feature/beta":{}}' > "${OPENEMR_ROOT}/.worktrees.json"
     export PATH="${STUB_DIR}:${PATH}"
@@ -254,51 +256,29 @@ oc_complete() {
     assert_output ''
 }
 
-@test "description metadata shares candidate names and descriptions across aliases" {
-    run "${SCRIPT}" --completion-data command-descriptions
-    assert_success
-    assert_line $'dev-reset\tTo reset OpenEMR only'
-    assert_line $'dr\tTo reset OpenEMR only'
-    assert_line $'prek\t(runs in container) Passthrough to in-container pre-commit'
-    descriptions=${output}
-    names=$(printf '%s\n' "${descriptions}" | cut -f1)
-    run "${SCRIPT}" --completion-data commands
-    assert_output "${names}"
-    [[ ! -s "${STUB_DIR}/docker.log" ]]
+@test "branch, ref and worktree candidates preserve literal shell characters" {
+    local dangerous='evil/$(touch${IFS}PWNED)' expected
+    expected=${dangerous}
+    git -C "${OPENEMR_ROOT}" branch "${dangerous}"
+    printf '{"evil/$(touch${IFS}PWNED)":{}}\n' > "${OPENEMR_ROOT}/.worktrees.json"
+    if (( BASH_VERSINFO[0] >= 4 )); then
+        expected='evil/\$\(touch\$\{IFS\}PWNED\)'
+    fi
 
-    run "${SCRIPT}" --completion-data worktree-descriptions
+    run oc_complete wt add evil/
     assert_success
-    assert_line $'add\tCreate worktree (default env: easy)'
-    assert_line $'remove\tRemove worktree (volumes deleted by default)'
-    assert_line $'prune\tRemove state entries whose worktree dir is gone or invalid'
-    names=$(printf '%s\n' "${output}" | cut -f1)
-    run "${SCRIPT}" --completion-data worktree-commands
-    assert_output "${names}"
-}
+    assert_output "${expected}"
+    run oc_complete wt add --base evil/
+    assert_success
+    assert_output "${expected}"
+    run oc_complete wt up evil/
+    assert_success
+    assert_output "${expected}"
 
-@test "display rows keep descriptions separate from insertion text and fit narrow terminals" {
-    run bash -c '
-        source "$1"
-        COMP_WORDS=("$2" dev-)
-        COMP_CWORD=1
-        _openemr_cmd
-        _OPENEMR_CMD_MATCHES=("${COMPREPLY[@]}")
-        COLUMNS=40
-        _openemr_cmd_print_matches
-        printf "INSERT:%s\n" "${COMPREPLY[@]}"
-    ' bash "${COMPLETION}" "${SCRIPT}"
-    assert_success
-    assert_output --partial 'To reset OpenEMR'
-    assert_line 'INSERT:dev-reset'
-    refute_line 'INSERT:dev-reset To reset OpenEMR only'
-    while IFS= read -r line; do
-        [[ "${line}" == INSERT:* ]] || [[ ${#line} -lt 40 ]]
-    done <<< "${output}"
-}
-
-@test "interactive Readline displays single-column descriptions and preserves editing" {
-    (( BASH_VERSINFO[0] >= 4 )) || skip 'Bash 3.2 retains native completion; described display needs READLINE_LINE'
-    run python3 "${BATS_TEST_DIRNAME}/completion_pty.py" "${SCRIPT}" "${COMPLETION}"
-    assert_success
-    assert_output --partial 'PASS: descriptions, quoting, cursor, prompts, native bindings'
+    if (( BASH_VERSINFO[0] >= 4 )); then
+        run bash -c 'cd "$1"; eval "set -- $2"; printf "%s" "$1"' bash "${OPENEMR_ROOT}" "${expected}"
+        assert_success
+        assert_output "${dangerous}"
+        [[ ! -e "${OPENEMR_ROOT}/PWNED" ]]
+    fi
 }
