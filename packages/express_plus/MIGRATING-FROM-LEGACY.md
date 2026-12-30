@@ -545,10 +545,25 @@ Both the interim script and the backup agent keep their own copy of this passwor
      "ALTER USER 'root'@'%' IDENTIFIED BY '<new>', 'root'@'localhost' IDENTIFIED BY '<new>';"
    ```
 
-2. Put the new password in `docker-compose.yml`, in both `MYSQL_ROOT_PASSWORD` (the `mysql` service) and `MYSQL_ROOT_PASS` (the `openemr` service), then run `docker compose up -d`.
+2. Put the new password in `/mnt/docker/migration/appliance/docker-compose.yml`, in both `MYSQL_ROOT_PASSWORD` (the `mysql` service) and `MYSQL_ROOT_PASS` (the `openemr` service), then recreate the containers:
+
+   ```
+   cd /mnt/docker/migration/appliance
+   docker compose up -d
+   ```
+
 3. Update the backup you are using:
    * **Interim script:** replace `-proot` in `/etc/cron.daily/duplicity-backups`, and make the file readable by root only (`chmod 700`).
-   * **Appliance tooling:** rerun `./install.sh -p appliance --cycles 2 --incrementals 6`. It reads the new password from the recreated container.
+   * **Appliance tooling:** reinstall the agent, which reads the new password from the recreated container, and check the database backup by itself:
+
+     ```
+     cd /root/openemr-devops-current/utilities/mariadb-backup-manager
+     ./install.sh -p appliance --cycles 2 --incrementals 6
+     ./backup.sh
+     ls -lt /opt/appliance/backups/in/mysql/*.manifest | head -n 1   # must be from just now
+     ```
+
+     The cron script carries on when the database backup fails, so a new archive alone does not prove that it worked. A failed run also leaves a `.gz`; only a good one updates the `.manifest`.
 4. Run `/etc/cron.daily/duplicity-backups` by hand and confirm that a new archive lands.
 
 ## Support
