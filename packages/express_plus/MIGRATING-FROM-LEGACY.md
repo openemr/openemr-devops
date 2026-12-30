@@ -363,11 +363,10 @@ docker compose rm -sf openemr
 ```
 docker exec lightsail-mysql-1 mysql -uroot -p<rootpw> -N openemr -e \
   "SELECT CONCAT('UPDATE background_services SET active = ', active, ' WHERE name = ', QUOTE(name), ';')
-   FROM background_services;" > /mnt/docker/migration/services.sql
-cat /mnt/docker/migration/services.sql       # one UPDATE per service
-
+   FROM background_services;" > /mnt/docker/migration/services.sql &&
 docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
   "UPDATE background_services SET active = 0;"
+cat /mnt/docker/migration/services.sql       # one UPDATE per service
 ```
 
 4. Replace the sites tree with an exact copy, which also puts the old version marker back:
@@ -426,10 +425,12 @@ The upgrade can add background services that are already on: a site older than 7
 ```
 docker exec appliance-mysql-1 mariadb -uroot -proot -N openemr -e \
   "SELECT CONCAT('UPDATE background_services SET active = 1 WHERE name = ', QUOTE(name), ';')
-   FROM background_services WHERE active = 1;" >> /mnt/docker/migration/services.sql
+   FROM background_services WHERE active = 1;" >> /mnt/docker/migration/services.sql &&
 docker exec appliance-mysql-1 mariadb -uroot -proot openemr -e \
   "UPDATE background_services SET active = 0;"
 ```
+
+The `&&` in C2 and here leaves the services on if their settings could not be saved. If you see an error, fix it and run the block again before logging in.
 
 Then log in on the side port once more.
 
@@ -517,7 +518,7 @@ duplicity remove-all-but-n-full 2 --force $TARGET
   * **No key setup is needed** — the exported PASSPHRASE puts duplicity in symmetric-gpg mode, the same mechanism the legacy chain used; a new prefix inherits it with zero keyring work.
   * **The recovery stack cannot restore these archives.** It expects the appliance's own backup format. Until you have moved to that tooling, recovery means launching a new stack and loading the dump and `sites/` tree by hand.
   * **Without S3, the backups stay on the instance.** The script then writes to `/root/backups/appliance`, next to the legacy chain. Copy them somewhere else.
-  * **Run it once by hand** and confirm a full lands in the target before trusting the night. The count of patient documents it prints must be close to what `find /opt/appliance/backups/in/site/*/documents | grep -cE '/documents/(.*/)?[0-9]+/.'` prints. If the count is 0, the script stops with an error: the archive has the database but no documents.
+  * **Run it once by hand** and confirm a full lands in the target before trusting the night. The count of patient documents it prints must be close to what `find /opt/appliance/backups/in/site/*/documents | grep -cE '/documents/(.*/)?[0-9]+/.'` prints. If the count is 0, the script stops with an error: the archive has the database but no documents. Also run `find /opt/appliance/backups/in/site/*/documents -type l`, which must print nothing: duplicity saves a symlink but not the files it points to, so back those up separately.
 * Verify the migration artifacts (legacy dump, hopA dump, post-flip dump, sites tarball) are off-box, then delete the uncompressed working copies to reclaim disk. Keep the `appliance` project directory: it holds the running stack's compose file.
 
 **Next morning — verify the backup actually ran, in three layers (the logs are the least reliable layer):**
