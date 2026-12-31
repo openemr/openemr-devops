@@ -82,18 +82,25 @@ _openemr_cmd_worktree() {
         esac
     fi
     _openemr_cmd_reply "${candidates}" "${cur}"
-    # In an open quote, Readline's filename mode quotes for that context.
-    # Otherwise quote refs explicitly: filename mode may leave '$' bare.
+    # Quote refs here: on Bash 5.3, Readline's filename mode leaves '$' and '`'
+    # live inside double quotes.
     # Bash 3.2 uses the registration's filenames option instead.
     if type compopt &>/dev/null; then
-        if [[ -n "${quote_mode}" ]]; then
-            compopt -o filenames 2>/dev/null || true
-        else
-            for (( i = 0; i < ${#COMPREPLY[@]}; i++ )); do
-                printf -v "COMPREPLY[${i}]" '%q' "${COMPREPLY[i]}"
-            done
-            compopt +o filenames 2>/dev/null || true
-        fi
+        for (( i = 0; i < ${#COMPREPLY[@]}; i++ )); do
+            word=${COMPREPLY[i]}
+            case "${quote_mode}" in
+                "'") word=${word//\'/"'\\''"} ;;
+                '"')
+                    word=${word//\\/"\\\\"}
+                    word=${word//\$/"\\\$"}
+                    word=${word//\`/"\\\`"}
+                    word=${word//\"/"\\\""}
+                    ;;
+                *) printf -v word '%q' "${word}" ;;
+            esac
+            COMPREPLY[i]=${word}
+        done
+        compopt +o filenames 2>/dev/null || true
     fi
 }
 

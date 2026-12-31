@@ -79,9 +79,6 @@ For future Bash sessions, add this line once to `~/.bashrc`:
 source ~/bin/openemr-cmd-completion.bash
 ```
 
-After replacing an older completion script, start a new Bash session so the
-previous session's Tab binding is cleared.
-
 Use `~/.local/bin` instead of `~/bin` if that is where you installed the scripts.
 No extra completion package is required.
 

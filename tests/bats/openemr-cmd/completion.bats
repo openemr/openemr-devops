@@ -282,3 +282,43 @@ oc_complete() {
         [[ ! -e "${OPENEMR_ROOT}/PWNED" ]]
     fi
 }
+
+@test "double-quoted branch, ref and worktree candidates escape expansion" {
+    (( BASH_VERSINFO[0] >= 4 )) || skip 'Bash 3.2 quotes candidates with Readline'
+    local dangerous='evil/$(touch${IFS}PWNED)'
+    local expected='evil/\$(touch\${IFS}PWNED)'
+    git -C "${OPENEMR_ROOT}" branch "${dangerous}"
+    printf '{"evil/$(touch${IFS}PWNED)":{}}\n' > "${OPENEMR_ROOT}/.worktrees.json"
+
+    run oc_complete wt add '"evil/'
+    assert_success
+    assert_output "${expected}"
+    run oc_complete wt add --base '"evil/'
+    assert_success
+    assert_output "${expected}"
+    run oc_complete wt up '"evil/'
+    assert_success
+    assert_output "${expected}"
+
+    run bash -c 'cd "$1"; eval "set -- \"$2\""; printf "%s" "$1"' bash "${OPENEMR_ROOT}" "${expected}"
+    assert_success
+    assert_output "${dangerous}"
+    [[ ! -e "${OPENEMR_ROOT}/PWNED" ]]
+
+    git -C "${OPENEMR_ROOT}" branch 'evil/`touch${IFS}PWNED`'
+    run oc_complete wt add '"evil/`'
+    assert_success
+    assert_output 'evil/\`touch\${IFS}PWNED\`'
+}
+
+@test "single-quoted ref candidates escape apostrophes" {
+    (( BASH_VERSINFO[0] >= 4 )) || skip 'Bash 3.2 quotes candidates with Readline'
+    local dangerous="evil/a'b" expected="evil/a'\\''b"
+    git -C "${OPENEMR_ROOT}" branch "${dangerous}"
+    run oc_complete wt add "'evil/a"
+    assert_success
+    assert_output "${expected}"
+    run oc_complete wt add --base "'evil/a"
+    assert_success
+    assert_output "${expected}"
+}
