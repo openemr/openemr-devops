@@ -74,7 +74,7 @@ def setInputs(t, args):
         Description='The OpenEMR admin account password',
         Type='String',
         MinLength='8',
-        AllowedPattern='[A-Za-z0-9/!@#%:_,\.\^\-\+]+',
+        AllowedPattern=r'[A-Za-z0-9/!@#%:_,\.\^\-\+]+',
         ConstraintDescription='password must contain only letters, numbers, and /!@#%:_,.^-+',
         MaxLength='41'
     ))
@@ -102,7 +102,7 @@ def setInputs(t, args):
         NoEcho=True,
         Description='The database admin account password',
         Type='String',
-        AllowedPattern='[A-Za-z0-9/!@#%:_,\.\^\-\+]+',
+        AllowedPattern=r'[A-Za-z0-9/!@#%:_,\.\^\-\+]+',
         ConstraintDescription='password must contain only letters, numbers, and /!@#%:_,.^-+',
         MinLength='8',
         MaxLength='41'
@@ -116,7 +116,7 @@ def setInputs(t, args):
         Description='VPC CIDR block',
         Default='10.0.0.0/16',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -128,7 +128,7 @@ def setInputs(t, args):
         Description='Public Subnet (AZ #1)',
         Default='10.0.1.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -140,7 +140,7 @@ def setInputs(t, args):
         Description='Private Subnet (AZ #1)',
         Default='10.0.2.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -152,7 +152,7 @@ def setInputs(t, args):
         Description='Public Subnet (AZ #2)',
         Default='10.0.3.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -164,7 +164,7 @@ def setInputs(t, args):
         Description='Private Subnet (AZ #2)',
         Default='10.0.4.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -278,7 +278,7 @@ def setRecoveryInputs(t, args):
         Description='VPC CIDR block',
         Default='10.0.0.0/16',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -290,7 +290,7 @@ def setRecoveryInputs(t, args):
         Description='Public Subnet (AZ #1)',
         Default='10.0.1.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -302,7 +302,7 @@ def setRecoveryInputs(t, args):
         Description='Private Subnet (AZ #1)',
         Default='10.0.2.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -314,7 +314,7 @@ def setRecoveryInputs(t, args):
         Description='Public Subnet (AZ #2)',
         Default='10.0.3.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
@@ -326,7 +326,7 @@ def setRecoveryInputs(t, args):
         Description='Private Subnet (AZ #2)',
         Default='10.0.4.0/24',
         Type='String',
-        AllowedPattern='[0-9/\.]+',
+        AllowedPattern=r'[0-9/\.]+',
         ConstraintDescription='must be a valid CIDR'
     ))
 
