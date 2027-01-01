@@ -20,30 +20,44 @@ fi
 
 # Modify the ip and mail setting for the yml files
 ARG_CODE=13
-if [[ $# -ne 6 ]]; then
+if [[ $# -ne 6 || -z ${installDir} ]]; then
     echo "Usage: bash $(basename "$0") <install dir> <host ip> <smtp server:port> <mail sender> <sender password> <receiver>"
     echo 'e.g.'
     echo "bash $(basename "$0") /home/openemr-monitor 192.168.2.111 smtp.gmail.com:587 monitor@gmail.com pass12 test@gmail.com"
     exit "${ARG_CODE}"
 fi
 
-# Install location
-mkdir -p \
-    "${installDir}/prometheus" \
-    "${installDir}/grafana/provisioning"/{dashboards,datasources}
-echo
+# Resolve symlinks so templates always come from the installer's checkout.
+scriptPath=$(readlink -f -- "$0") || exit 1
+templateDir=$(dirname -- "${scriptPath}") || exit 1
+templates=(
+    prometheus/prometheus.yml
+    prometheus/alert-rules.yml
+    alertmanager.yml
+    docker-compose.yml
+    grafana/provisioning/dashboards/dashboard-193.json
+    grafana/provisioning/dashboards/dashboard.yml
+    grafana/provisioning/datasources/datasource.yml
+)
 
-# Download the yml files
-echo 'Downloading the configuration files...'
-echo
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/prometheus/prometheus.yml  > "${installDir}/prometheus/prometheus.yml"
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/prometheus/alert-rules.yml > "${installDir}/prometheus/alert-rules.yml"
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/alertmanager.yml           > "${installDir}/alertmanager.yml"
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/docker-compose.yml         > "${installDir}/docker-compose.yml"
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/grafana/provisioning/dashboards/dashboard-193.json > "${installDir}/grafana/provisioning/dashboards/dashboard-193.json"
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/grafana/provisioning/dashboards/dashboard.yml > "${installDir}/grafana/provisioning/dashboards/dashboard.yml"
-curl -L https://raw.githubusercontent.com/openemr/openemr-devops/master/utilities/openemr-monitor/grafana/provisioning/datasources/datasource.yml > "${installDir}/grafana/provisioning/datasources/datasource.yml"
-echo
+# Validate the full set before overwriting an existing installation.
+for file in "${templates[@]}"; do
+    if [[ ! -f ${templateDir}/${file} || ! -r ${templateDir}/${file} ]]; then
+        echo "Cannot read ${templateDir}/${file}. Run monitor-installer from a complete checkout." >&2
+        exit 1
+    fi
+    if [[ ${templateDir}/${file} -ef ${installDir}/${file} || -d ${installDir}/${file} ]]; then
+        echo "Invalid destination: ${installDir}/${file}. Choose a separate install directory." >&2
+        exit 1
+    fi
+done
+
+mkdir -p -- \
+    "${installDir}/prometheus" \
+    "${installDir}/grafana/provisioning"/{dashboards,datasources} || exit 1
+for file in "${templates[@]}"; do
+    cp -- "${templateDir}/${file}" "${installDir}/${file}" || exit 1
+done
 
 # Input Host ip
 sed -i "s/hostIp/${hostIp}/g" "${installDir}/prometheus/prometheus.yml"
