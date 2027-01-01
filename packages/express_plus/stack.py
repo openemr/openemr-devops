@@ -3,7 +3,7 @@
 
 # TODO: work out S3 lifycycle rules to allow undeleting backups
 
-from troposphere import Base64, FindInMap, GetAtt, GetAZs, Join, Select, Split, Output
+from troposphere import Base64, GetAtt, GetAZs, Join, Select, Split, Output
 from troposphere import Parameter, Ref, Tags, Template
 from troposphere import ec2, kms, s3, cloudtrail, iam, cloudformation
 
